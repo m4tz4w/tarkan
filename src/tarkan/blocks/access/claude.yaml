@@ -1,0 +1,9 @@
+# Claude Code with a subscription token from `claude setup-token`.
+env:
+  CLAUDE_CODE_OAUTH_TOKEN: sk-ant-oat01-placeholder
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+egress:
+- hosts: [api.anthropic.com]
+  header: Authorization
+  prefix: "Bearer "
+  secret: claude/token
