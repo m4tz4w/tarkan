@@ -1,0 +1,16 @@
+# git over HTTPS and the gh CLI. The secret holds the token twice: git needs
+# base64(x-access-token:TOKEN) in "basic", the API needs the plain "token".
+env:
+  GH_TOKEN: placeholder
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: http.https://github.com/.extraHeader
+  GIT_CONFIG_VALUE_0: "Authorization: Basic placeholder"
+egress:
+- hosts: [github.com]
+  header: Authorization
+  prefix: "Basic "
+  secret: github/basic
+- hosts: [api.github.com]
+  header: Authorization
+  prefix: "Bearer "
+  secret: github/token

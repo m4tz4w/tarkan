@@ -7,7 +7,7 @@ name = "tarkan"
 version = "0.1.0"
 description = "Build and run sandboxed AI agents on Agent Substrate from config blocks"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["PyYAML>=6"]
 
 [project.scripts]
 tarkan = "tarkan.cli:main"

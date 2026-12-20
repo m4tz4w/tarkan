@@ -1,0 +1,20 @@
+# PostgreSQL on 127.0.0.1:5432. Durability is off: the data lives and dies
+# with the agent, and tests run much faster without fsync.
+params:
+  db: app
+  user: app
+  password: app
+  max_connections: 30
+  max_locks: 64
+container:
+  # Official alpine image, linux/amd64
+  image: docker.io/library/postgres@sha256:96c1413ba7871a0f3480034a41aca641f0ad1f724eb50f5d8ed668a51b9b22ad
+  # The entrypoint cannot switch users in the VM, so start as postgres.
+  securityContext: {runAsUser: 70, runAsGroup: 70}
+  env:
+    POSTGRES_USER: ${user}
+    POSTGRES_PASSWORD: ${password}
+    POSTGRES_DB: ${db}
+  args: [postgres, -c, listen_addresses=127.0.0.1,
+         -c, fsync=off, -c, synchronous_commit=off, -c, full_page_writes=off,
+         -c, "max_locks_per_transaction=${max_locks}", -c, "max_connections=${max_connections}"]
