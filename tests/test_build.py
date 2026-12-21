@@ -1,0 +1,72 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from tarkan.build import agent_dockerfile, build, golden_status, pushed_digest, run_actor
+from tarkan.config import ConfigError
+from tarkan.init import init
+
+DIGEST = "sha256:" + "ab" * 32
+
+
+class BuildTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        init(self.home)
+        (self.home / "agents/coder").mkdir()
+        (self.home / "agents/coder/agent.yaml").write_text("space: private")
+
+    def test_digest_from_push_output(self):
+        out = f"The push refers to repository [localhost:5001/coder]\nlatest: digest: {DIGEST} size: 856\n"
+        self.assertEqual(pushed_digest(out), DIGEST)
+        with self.assertRaisesRegex(ConfigError, "no digest"):
+            pushed_digest("denied")
+
+    def test_golden_status(self):
+        listed = json.dumps({"actorTemplates": [
+            {"metadata": {"name": "old"}, "status": {"goldenSnapshotStatus": {"goldenTag": {"name": "t1"}}}},
+            {"metadata": {"name": "new"}, "status": {}},
+            {"metadata": {"name": "bad"}, "status": {"goldenSnapshotStatus": {"errorMessage": "boom"}}},
+        ]})
+        self.assertEqual(golden_status(listed, "old"), ("t1", ""))
+        self.assertEqual(golden_status(listed, "new"), ("", ""))
+        self.assertEqual(golden_status(listed, "bad"), ("", "boom"))
+        with self.assertRaisesRegex(ConfigError, "not listed"):
+            golden_status(listed, "gone")
+
+    def test_every_agent_needs_a_dockerfile(self):
+        with self.assertRaisesRegex(ConfigError, "Dockerfile is missing"):
+            build(self.home, "coder")
+
+    def test_agent_dockerfile_keeps_the_project_user(self):
+        text = agent_dockerfile("reg/coder-project:latest", "reg/tarkan-runtime:latest", "app", False)
+        self.assertEqual(text.splitlines(), [
+            "FROM reg/coder-project:latest",
+            "USER root",
+            "COPY --from=reg/tarkan-runtime:latest /opt/tarkan /opt/tarkan",
+            "ENV PATH=/opt/tarkan/bin:$PATH",
+            "USER app",
+            'ENTRYPOINT ["python3", "-u", "/opt/tarkan/server.py"]',
+        ])
+
+    def test_github_brings_git_and_root_is_the_default_user(self):
+        text = agent_dockerfile("p", "r", "", True)
+        self.assertIn("command -v git", text)
+        self.assertIn("USER root\nENTRYPOINT", text)
+
+    def test_run_needs_a_build(self):
+        with self.assertRaisesRegex(ConfigError, "tarkan build coder"):
+            run_actor(self.home, "coder", "coder-1")
+
+    def test_runtime_files_ship_with_the_package(self):
+        from importlib.resources import files
+        runtime = files("tarkan").joinpath("runtime")
+        self.assertTrue(runtime.joinpath("Dockerfile").is_file())
+        self.assertTrue(runtime.joinpath("server.py").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

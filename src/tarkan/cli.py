@@ -8,6 +8,7 @@ import sys
 import yaml
 
 from tarkan import paths
+from tarkan.build import build, run_actor
 from tarkan.config import ConfigError, load_agent
 from tarkan.init import init
 from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
@@ -31,6 +32,15 @@ def main(argv: list[str] | None = None) -> int:
     command = commands.add_parser("apply", help="make the cluster match ~/.tarkan: worker pool and spaces")
     command.add_argument("--dry-run", action="store_true", help="only print what would be applied")
     command.set_defaults(run=run_apply)
+
+    command = commands.add_parser("build", help="build the image, a new template and its golden")
+    command.add_argument("agent", help="directory name in ~/.tarkan/agents")
+    command.set_defaults(run=run_build)
+
+    command = commands.add_parser("run", help="start an actor from the agent's latest build")
+    command.add_argument("agent", help="directory name in ~/.tarkan/agents")
+    command.add_argument("actor", help="name of the new actor, e.g. coder-1")
+    command.set_defaults(run=run_run)
 
     command = commands.add_parser("secret", help="manage the secrets agents use")
     secret_commands = command.add_subparsers(required=True, metavar="SUBCOMMAND")
@@ -79,8 +89,21 @@ def run_apply(args: argparse.Namespace) -> None:
         print(f"# atespaces: {', '.join(spaces) or 'none, there are no agents yet'}")
         return
     apply(home, manifests, spaces)
-    print("Workers are starting. To watch them:")
-    print(f"  KUBECONFIG={home}/var/kubeconfig kubectl get pods -n tarkan -w")
+    print("Applied. To check the workers:")
+    print(f"  KUBECONFIG={home}/var/kubeconfig kubectl get pods -n tarkan")
+
+
+def run_build(args: argparse.Namespace) -> None:
+    template = build(paths.home(), args.agent)
+    print(f"Built {template}. To start an actor from it:")
+    print(f"  tarkan run {args.agent} <actor-name>")
+
+
+def run_run(args: argparse.Namespace) -> None:
+    space = run_actor(paths.home(), args.agent, args.actor)
+    print(f"Created {args.actor}, suspended until its first request. To talk to it:")
+    print(f"  KUBECONFIG={paths.home()}/var/kubeconfig kubectl ate proxy actor {args.actor} 8000:8080 -a {space}")
+    print("  curl -s -X POST localhost:8000/ --data 'Hello'")
 
 
 def run_secret_set(args: argparse.Namespace) -> None:
