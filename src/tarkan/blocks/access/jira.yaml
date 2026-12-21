@@ -1,0 +1,16 @@
+# Jira Cloud. Jira wants Basic base64(email:api_token). Tools such as
+# Jiraffe build that header from the placeholders below, and the gateway
+# replaces the whole header with the real one from the jira secret.
+params:
+  site: adverity.atlassian.net
+  cloud_id: ""   # curl -s https://<site>/_edge/tenant_info
+env:
+  JIRA_URL: https://${site}
+  JIRA_USER: placeholder
+  JIRA_API_TOKEN: placeholder
+  JIRA_CLOUD_ID: ${cloud_id}
+egress:
+- hosts: ["${site}", api.atlassian.com]
+  header: Authorization
+  prefix: "Basic "
+  secret: jira/basic

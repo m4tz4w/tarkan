@@ -92,6 +92,17 @@ env: {DB_PORT: 5432, DB_SSL: false}
             rule("api.github.com", "Bearer ", "github/token"),
         ]})
 
+    def test_jira_block(self):
+        text = "{space: work, access: [{jira: {cloud_id: abc-123}}]}"
+        env = self.app_env(text)
+        self.assertEqual(env["JIRA_URL"], "https://adverity.atlassian.net")
+        self.assertEqual(env["JIRA_CLOUD_ID"], "abc-123")
+        self.assertEqual(env["JIRA_API_TOKEN"], "placeholder")
+        [rule] = render_egress(self.agent(text))["rules"]
+        self.assertEqual(rule["https"]["hostnames"], ["adverity.atlassian.net", "api.atlassian.com"])
+        self.assertEqual(rule["https"]["effects"]["replaceHeaders"][0]["credentialUri"],
+                         "ate-secret://k8s.io/default/work-secrets/jira/basic")
+
     def test_minimal_agent_has_no_network(self):
         agent = self.agent("space: home")
         self.assertEqual(render_egress(agent), {"rules": []})

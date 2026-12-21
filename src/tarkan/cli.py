@@ -12,7 +12,7 @@ from tarkan.build import build, run_actor
 from tarkan.config import ConfigError, load_agent
 from tarkan.init import init
 from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
-from tarkan.secrets import parse_target, save, secret_data
+from tarkan.secrets import needs_user, parse_target, save, secret_data
 from tarkan.render import render_egress, render_template
 
 
@@ -108,8 +108,10 @@ def run_run(args: argparse.Namespace) -> None:
 
 def run_secret_set(args: argparse.Namespace) -> None:
     space, name = parse_target(args.target)
+    user = input(f"{name} account email: ") if needs_user(name, args.key) else ""
     # Not echoed, and never passed on a command line or written to a file.
-    data = secret_data(name, args.key, getpass.getpass(f"{name} {args.key} (hidden): "))
+    token = getpass.getpass(f"{name} {args.key} (hidden): ")
+    data = secret_data(name, args.key, token, user)
     save(paths.home(), space, name, data)
     print(f"saved {', '.join(data)} in {name}, space {space}")
 

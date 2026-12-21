@@ -21,7 +21,12 @@ def parse_target(target: str) -> tuple[str, str]:
     return space, name
 
 
-def secret_data(name: str, key: str, value: str) -> dict[str, str]:
+def needs_user(name: str, key: str) -> bool:
+    """Jira's Basic auth pairs the token with the account's email."""
+    return name == "jira" and key == "token"
+
+
+def secret_data(name: str, key: str, value: str, user: str = "") -> dict[str, str]:
     """The keys to store. GitHub needs the token twice, for the API and for git."""
     if not value.strip():
         raise ConfigError("the value is empty, nothing was saved")
@@ -29,6 +34,10 @@ def secret_data(name: str, key: str, value: str) -> dict[str, str]:
     if name == "github" and key == "token":
         basic = base64.b64encode(f"x-access-token:{value}".encode()).decode()
         return {"token": value, "basic": basic}
+    if needs_user(name, key):
+        if "@" not in user:
+            raise ConfigError("Jira needs the email you log in with, nothing was saved")
+        return {"basic": base64.b64encode(f"{user.strip()}:{value}".encode()).decode()}
     if not KEY.fullmatch(key):
         raise ConfigError(f"key '{key}' may use only letters, digits, '.', '_' and '-'")
     return {key: value}

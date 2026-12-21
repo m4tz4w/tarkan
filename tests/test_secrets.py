@@ -20,6 +20,12 @@ class SecretsTest(unittest.TestCase):
         self.assertEqual(data["token"], "ghx")
         self.assertEqual(base64.b64decode(data["basic"]).decode(), "x-access-token:ghx")
 
+    def test_jira_basic_pairs_email_and_token(self):
+        data = secret_data("jira", "token", "tok", "me@firm.com")
+        self.assertEqual(data, {"basic": base64.b64encode(b"me@firm.com:tok").decode()})
+        with self.assertRaisesRegex(ConfigError, "email"):
+            secret_data("jira", "token", "tok", "")
+
     def test_empty_value_is_refused(self):
         with self.assertRaisesRegex(ConfigError, "empty"):
             secret_data("claude", "token", "  \n")
