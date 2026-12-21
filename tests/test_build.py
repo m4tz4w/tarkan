@@ -52,9 +52,11 @@ class BuildTest(unittest.TestCase):
             'ENTRYPOINT ["python3", "-u", "/opt/tarkan/server.py"]',
         ])
 
-    def test_prompt_file_is_copied_into_the_runtime(self):
-        self.assertIn("COPY PROMPT.md /opt/tarkan/PROMPT.md", agent_dockerfile("p", "r", "a", False, True))
-        self.assertNotIn("PROMPT.md", agent_dockerfile("p", "r", "a", False, False))
+    def test_agent_files_are_copied_into_the_runtime(self):
+        text = agent_dockerfile("p", "r", "a", False, ["PROMPT.md", "setup.sh"])
+        self.assertIn("COPY --chmod=0755 PROMPT.md /opt/tarkan/PROMPT.md", text)
+        self.assertIn("COPY --chmod=0755 setup.sh /opt/tarkan/setup.sh", text)
+        self.assertNotIn("setup.sh", agent_dockerfile("p", "r", "a", False))
 
     def test_github_brings_git_and_root_is_the_default_user(self):
         text = agent_dockerfile("p", "r", "", True)

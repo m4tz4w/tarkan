@@ -58,12 +58,12 @@ def build(home: Path, name: str) -> str:
 
     step(f"agent image {repository}")
     needs_git = any(block["name"] == "github" for block in agent.access)
-    prompt = agent_dir / "PROMPT.md"
+    extras = [f for f in AGENT_FILES if (agent_dir / f).is_file()]
     with tempfile.TemporaryDirectory() as context:
-        if prompt.is_file():
-            shutil.copy(prompt, Path(context, "PROMPT.md"))
+        for name in extras:
+            shutil.copy(agent_dir / name, Path(context, name))
         Path(context, "Dockerfile").write_text(
-            agent_dockerfile(project_image, runtime_image, user, needs_git, prompt.is_file()))
+            agent_dockerfile(project_image, runtime_image, user, needs_git, extras))
         run(["docker", "build", "-t", f"{repository}:latest", context])
     check_image(f"{repository}:latest", needs_git)
     pushed = run(["docker", "push", f"{repository}:latest"], capture=True)
@@ -83,8 +83,12 @@ def build(home: Path, name: str) -> str:
     return template_name
 
 
+# Files of the agent's directory that go next to the runtime in /opt/tarkan.
+AGENT_FILES = ("PROMPT.md", "setup.sh")
+
+
 def agent_dockerfile(project_image: str, runtime_image: str, user: str, needs_git: bool,
-                     has_prompt: bool = False) -> str:
+                     extras: tuple | list = ()) -> str:
     """The runtime layered over the user's image, which keeps its user and workdir."""
     lines = [f"FROM {project_image}", "USER root"]
     if needs_git:
@@ -96,7 +100,7 @@ def agent_dockerfile(project_image: str, runtime_image: str, user: str, needs_gi
         )
     lines += [
         f"COPY --from={runtime_image} /opt/tarkan /opt/tarkan",
-        *(["COPY PROMPT.md /opt/tarkan/PROMPT.md"] if has_prompt else []),
+        *(f"COPY --chmod=0755 {name} /opt/tarkan/{name}" for name in extras),
         "ENV PATH=/opt/tarkan/bin:$PATH",
         f"USER {user or 'root'}",
         # Replaces the project's own ENTRYPOINT and CMD.

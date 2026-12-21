@@ -36,7 +36,10 @@ class ServerTest(unittest.TestCase):
         claude.write_text(FAKE_CLAUDE)
         claude.chmod(claude.stat().st_mode | stat.S_IEXEC)
         self.prompt = bin_dir / "PROMPT.md"
+        self.setup = bin_dir / "setup.sh"
+        self.setup_log = bin_dir / "setup.log"
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "TARKAN_PROMPT_FILE": str(self.prompt),
+               "TARKAN_SETUP_FILE": str(self.setup),
                "TARKAN_PLUGIN_DIRS": "/app/plugins/a: /app/plugins/b"}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
@@ -88,6 +91,24 @@ class ServerTest(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertEqual((job["status"], job["output"]), ("failed", "boom\n"))
+
+    def test_setup_runs_once_before_claude(self):
+        self.setup.write_text(f"echo ran >> {self.setup_log}\n")
+        self.assertEqual(self.request("/healthz"), (200, "ok"))
+        self.assertFalse(self.setup_log.exists())  # not at golden time
+        self.assertEqual(self.request("/", "one")[0], 200)
+        self.assertEqual(self.request("/", "two")[0], 200)
+        self.assertEqual(self.setup_log.read_text(), "ran\n")
+
+    def test_failed_setup_is_reported_and_retried(self):
+        self.setup.write_text(f"echo try >> {self.setup_log}; echo no login >&2; exit 2\n")
+        status, body = self.request("/", "hi")
+        self.assertEqual(status, 500)
+        self.assertIn("setup.sh failed with exit code 2", body)
+        self.assertIn("no login", body)
+        self.setup.write_text(f"echo ok >> {self.setup_log}\n")
+        self.assertEqual(self.request("/", "hi")[0], 200)
+        self.assertEqual(self.setup_log.read_text(), "try\nok\n")
 
     def test_bad_requests(self):
         self.assertEqual(self.request("/jobs/nope")[0], 404)

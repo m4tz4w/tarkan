@@ -10,6 +10,10 @@ Settings, from the agent's env:
   TARKAN_PLUGIN_DIRS   Claude Code plugin directories, separated by ':'
   TARKAN_JOB_TIMEOUT   seconds before a job is stopped (default 3600)
 /opt/tarkan/PROMPT.md, when the agent has one, is appended to the system prompt.
+/opt/tarkan/setup.sh, when the agent has one, runs once before the first claude
+call. Unlike the image build and the golden boot, it runs with the egress
+gateway, so it can log tools in with placeholders. A failed setup is retried
+on the next request.
 """
 
 import json
@@ -22,6 +26,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PROMPT_FILE = Path(os.environ.get("TARKAN_PROMPT_FILE", "/opt/tarkan/PROMPT.md"))
+SETUP_FILE = Path(os.environ.get("TARKAN_SETUP_FILE", "/opt/tarkan/setup.sh"))
+SETUP_TIMEOUT = 600
+SETUP_LOCK = threading.Lock()
+setup_done = False
 SYNC_TIMEOUT = 600
 JOBS = {}
 JOBS_LOCK = threading.Lock()
@@ -38,7 +46,27 @@ def claude_command(prompt: str) -> list[str]:
     return command + ["--", prompt]
 
 
+def ensure_setup() -> tuple[bool, str]:
+    """Run setup.sh once; concurrent requests wait for the first one."""
+    global setup_done
+    with SETUP_LOCK:
+        if setup_done or not SETUP_FILE.is_file():
+            return True, ""
+        try:
+            result = subprocess.run(["bash", str(SETUP_FILE)], capture_output=True, text=True,
+                                    timeout=SETUP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return False, f"setup.sh did not finish within {SETUP_TIMEOUT}s\n"
+        if result.returncode != 0:
+            return False, f"setup.sh failed with exit code {result.returncode}:\n{result.stderr or result.stdout}"
+        setup_done = True
+        return True, ""
+
+
 def run_claude(prompt: str, timeout: float) -> tuple[bool, str]:
+    ok, error = ensure_setup()
+    if not ok:
+        return False, error
     try:
         result = subprocess.run(claude_command(prompt), capture_output=True, text=True,
                                 timeout=timeout)
