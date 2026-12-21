@@ -30,7 +30,7 @@ CONTEXT=kind-$CLUSTER
 # Markers: a step writes its own only after it fully succeeded.
 CLUSTER_DONE=$VAR/.cluster-ready
 SUBSTRATE_DONE=$VAR/.substrate-installed
-# Worker image built from the same substrate commit; tarkan up puts it in the pool.
+# Worker image built from the same substrate commit; tarkan apply puts it in the pool.
 WORKER_IMAGES=$VAR/worker-images.txt
 
 step() { printf '\n==> %s\n' "$*"; }
