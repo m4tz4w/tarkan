@@ -1,10 +1,12 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tarkan.config import ConfigError
 from tarkan.init import init
-from tarkan.platform import load_spaces, load_workers, render_platform, worker_image
+from tarkan.platform import create_atespace, load_spaces, load_workers, render_platform, worker_image
 
 
 class PlatformTest(unittest.TestCase):
@@ -46,6 +48,15 @@ class PlatformTest(unittest.TestCase):
             "policies:\n"
             "- atespace: private\n  allowedNamespaces:\n  - private-secrets\n"
             "- atespace: work\n  allowedNamespaces:\n  - work-secrets\n"))
+
+    @mock.patch("tarkan.platform.subprocess.run")
+    def test_atespace_call_puts_no_flag_before_the_plugin(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, "", "Atespace x already exists")
+        create_atespace(self.home, "private")
+        argv = run.call_args.args[0]
+        self.assertEqual(argv, ["kubectl", "ate", "create", "atespace", "private"])
+        self.assertEqual(run.call_args.kwargs["env"]["KUBECONFIG"],
+                         str(self.home / "var" / "kubeconfig"))
 
     def test_worker_image_needs_install(self):
         with self.assertRaisesRegex(ConfigError, "run install.sh"):

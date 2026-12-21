@@ -105,8 +105,18 @@ def to_yaml(manifests: list[dict]) -> str:
 
 def kubectl(home: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
     """kubectl on the tarkan cluster, whatever the user's own kubeconfig says."""
-    env = {**os.environ, "KUBECONFIG": str(home / "var" / "kubeconfig")}
-    return subprocess.run(["kubectl", "--context", CONTEXT, *args], env=env, text=True, **kwargs)
+    return subprocess.run(["kubectl", "--context", CONTEXT, *args],
+                          env=tarkan_env(home), text=True, **kwargs)
+
+
+def kubectl_ate(home: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
+    """The kubectl-ate plugin. kubectl refuses flags before a plugin name, so the
+    cluster comes from tarkan's kubeconfig alone, whose only context is tarkan's."""
+    return subprocess.run(["kubectl", "ate", *args], env=tarkan_env(home), text=True, **kwargs)
+
+
+def tarkan_env(home: Path) -> dict[str, str]:
+    return {**os.environ, "KUBECONFIG": str(home / "var" / "kubeconfig")}
 
 
 def apply(home: Path, manifests: list[dict], spaces: list[str]) -> None:
@@ -117,7 +127,7 @@ def apply(home: Path, manifests: list[dict], spaces: list[str]) -> None:
 
 
 def create_atespace(home: Path, name: str) -> None:
-    result = kubectl(home, "ate", "create", "atespace", name, capture_output=True)
+    result = kubectl_ate(home, "create", "atespace", name, capture_output=True)
     if result.returncode == 0:
         print(f"atespace/{name} created")
     elif "already exists" in result.stderr:
