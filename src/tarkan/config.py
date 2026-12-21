@@ -27,6 +27,8 @@ class Agent:
     memory_bytes: int = 2 * 1024**3
     warmup_timeout: int = 300
     template: dict = field(default_factory=dict)
+    # Extra docker build contexts: name -> directory, for COPY --from=name.
+    contexts: dict[str, Path] = field(default_factory=dict)
 
 
 def load_agent(home: Path, name: str) -> Agent:
@@ -36,7 +38,9 @@ def load_agent(home: Path, name: str) -> Agent:
         raise ConfigError(f"no agent '{name}': {path} does not exist")
     data = read_yaml(path)
     allow_keys(
-        data, {"space", "access", "services", "resources", "env", "warmup_timeout", "template"}, path
+        data,
+        {"space", "access", "services", "resources", "env", "warmup_timeout", "template", "build"},
+        path,
     )
     if "space" not in data:
         raise ConfigError(f"{path}: 'space' is required, e.g. space: private")
@@ -56,6 +60,7 @@ def load_agent(home: Path, name: str) -> Agent:
         ],
         env=env_strings(typed(data, "env", dict, path), path),
         template=template,
+        contexts=build_contexts(typed(data, "build", dict, path), path),
     )
     if "cpu" in resources:
         agent.cpu_millicores = millicores(resources["cpu"], path)
@@ -66,6 +71,19 @@ def load_agent(home: Path, name: str) -> Agent:
         if type(agent.warmup_timeout) is not int or not 1 <= agent.warmup_timeout <= 3600:
             raise ConfigError(f"{path}: warmup_timeout must be 1 to 3600 seconds")
     return agent
+
+
+def build_contexts(build: dict, path: Path) -> dict[str, Path]:
+    allow_keys(build, {"contexts"}, f"{path}: build")
+    contexts = {}
+    for name, directory in typed(build, "contexts", dict, path).items():
+        check_name(name, f"{path}: build context")
+        # ~ and paths relative to the agent's directory both work.
+        directory = (path.parent / Path(str(directory)).expanduser()).resolve()
+        if not directory.is_dir():
+            raise ConfigError(f"{path}: build context {name}: {directory} is not a directory")
+        contexts[name] = directory
+    return contexts
 
 
 def load_block(home: Path, kind: str, use: object, used_in: Path) -> dict:

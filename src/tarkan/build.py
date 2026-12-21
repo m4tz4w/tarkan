@@ -46,7 +46,8 @@ def build(home: Path, name: str) -> str:
         run(["docker", "build", "-t", runtime_image, str(context)])
 
     step(f"project image from {agent_dir / 'Dockerfile'}")
-    run(["docker", "build", "-t", project_image, str(agent_dir)])
+    extra = [f"--build-context={n}={d}" for n, d in agent.contexts.items()]
+    run(["docker", "build", *extra, "-t", project_image, str(agent_dir)])
     user = run(["docker", "image", "inspect", "-f", "{{.Config.User}}", project_image],
                capture=True).strip()
     if user in ("", "root", "0") or user.startswith(("root:", "0:")):

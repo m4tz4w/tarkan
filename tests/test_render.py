@@ -156,6 +156,13 @@ template:
             with self.subTest(text):
                 self.assert_error(text, *parts)
 
+    def test_build_contexts(self):
+        (self.home / "src").mkdir()
+        agent = self.agent("{space: home, build: {contexts: {code: ../../src}}}")
+        self.assertEqual(agent.contexts, {"code": (self.home / "src").resolve()})
+        self.assert_error("{space: home, build: {contexts: {code: /no/such/dir}}}", "not a directory")
+        self.assert_error("{space: home, build: {context: x}}", "unknown context", "contexts")
+
     def test_missing_agent(self):
         with self.assertRaisesRegex(ConfigError, "no agent 'nope'"):
             load_agent(self.home, "nope")
