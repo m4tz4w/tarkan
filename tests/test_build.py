@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tarkan.build import agent_dockerfile, build, golden_status, pushed_digest, run_actor
+from tarkan.build import agent_dockerfile, build, golden_status, newest_ready, pushed_digest
 from tarkan.config import ConfigError
 from tarkan.init import init
 
@@ -63,9 +63,19 @@ class BuildTest(unittest.TestCase):
         self.assertIn("command -v git", text)
         self.assertIn("USER root\nENTRYPOINT", text)
 
-    def test_run_needs_a_build(self):
+    def test_run_takes_the_newest_ready_template(self):
+        def t(name, tag="g"):
+            status = {"goldenSnapshotStatus": {"goldenTag": {"name": tag}}} if tag else {}
+            return {"metadata": {"name": name}, "status": status}
+        listed = json.dumps({"actorTemplates": [
+            t("coder-20261221-142441"), t("coder-20261221-151204"),
+            t("coder-20261221-160000", tag=""),      # golden still building
+            t("coder-extra-20261222-000000"),        # another agent
+            t("coder-20261220-1241"),                # older, minutes only
+        ]})
+        self.assertEqual(newest_ready(listed, "coder"), "coder-20261221-151204")
         with self.assertRaisesRegex(ConfigError, "tarkan build coder"):
-            run_actor(self.home, "coder", "coder-1")
+            newest_ready(json.dumps({"actorTemplates": []}), "coder")
 
     def test_runtime_files_ship_with_the_package(self):
         from importlib.resources import files

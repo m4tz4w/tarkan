@@ -122,21 +122,41 @@ def check_image(image: str, needs_git: bool) -> None:
         )
 
 
-def run_actor(home: Path, name: str, actor: str) -> str:
-    """Create an actor from the agent's latest build, with its egress policy."""
-    agent = load_agent(home, name)
-    current = build_dir(home, name) / "current"
-    if not current.is_file():
-        raise ConfigError(f"{name} has no build yet; run tarkan build {name}")
-    template_name = current.read_text().strip()
-    egress = build_dir(home, name) / template_name / "egress.yaml"
+def run_actor(home: Path, name: str, actor: str, template: str = "") -> tuple[str, str]:
+    """Create an actor with its egress policy; returns (space, template).
 
-    ate(home, "create", "actor", actor, "--template", template_name, "-a", agent.space)
+    The template is the newest one of this agent whose golden snapshot is ready,
+    as Substrate lists them, so it does not depend on local build files.
+    """
+    agent = load_agent(home, name)
+    listed = ate(home, "get", "actor-templates", "-a", agent.space, "-o", "json")
+    template = template or newest_ready(listed, name)
+    print(f"  template {template}")
+
+    ate(home, "create", "actor", actor, "--template", template, "-a", agent.space)
     # A new actor starts suspended, so the policy is in place before its first
     # wakeup. Without any policy the gateway denies everything anyway.
-    if yaml.safe_load(egress.read_text()).get("rules"):
-        ate(home, "create", "egress-policy", actor, "-a", agent.space, "-f", str(egress))
-    return agent.space
+    egress = render_egress(agent)
+    if egress["rules"]:
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as policy:
+            policy.write(to_yaml(egress))
+            policy.flush()
+            ate(home, "create", "egress-policy", actor, "-a", agent.space, "-f", policy.name)
+    return agent.space, template
+
+
+def newest_ready(listed: str, name: str) -> str:
+    """The newest template of an agent with a ready golden snapshot."""
+    # Build names end in a timestamp, so they sort by time.
+    pattern = re.compile(rf"{re.escape(name)}-\d{{8}}-\d{{4,6}}")
+    ready = sorted(
+        t["metadata"]["name"] for t in json.loads(listed).get("actorTemplates") or []
+        if pattern.fullmatch(t.get("metadata", {}).get("name", ""))
+        and t.get("status", {}).get("goldenSnapshotStatus", {}).get("goldenTag", {}).get("name")
+    )
+    if not ready:
+        raise ConfigError(f"{name} has no template with a ready golden snapshot; run tarkan build {name}")
+    return ready[-1]
 
 
 def wait_for_golden(home: Path, agent: Agent, template_name: str) -> None:

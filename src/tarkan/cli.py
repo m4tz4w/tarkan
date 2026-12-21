@@ -40,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     command = commands.add_parser("run", help="start an actor from the agent's latest build")
     command.add_argument("agent", help="directory name in ~/.tarkan/agents")
     command.add_argument("actor", help="name of the new actor, e.g. coder-1")
+    command.add_argument("--template", default="", help="use this template instead of the newest")
     command.set_defaults(run=run_run)
 
     command = commands.add_parser("secret", help="manage the secrets agents use")
@@ -94,14 +95,15 @@ def run_apply(args: argparse.Namespace) -> None:
 
 
 def run_build(args: argparse.Namespace) -> None:
+    print(f"tarkan home: {paths.home()}")
     template = build(paths.home(), args.agent)
     print(f"Built {template}. To start an actor from it:")
     print(f"  tarkan run {args.agent} <actor-name>")
 
 
 def run_run(args: argparse.Namespace) -> None:
-    space = run_actor(paths.home(), args.agent, args.actor)
-    print(f"Created {args.actor}, suspended until its first request. To talk to it:")
+    space, template = run_actor(paths.home(), args.agent, args.actor, args.template)
+    print(f"Created {args.actor} from {template}, suspended until its first request. To talk to it:")
     print(f"  KUBECONFIG={paths.home()}/var/kubeconfig kubectl ate proxy actor {args.actor} 8000:8080 -a {space}")
     print("  curl -s -X POST localhost:8000/ --data 'Hello'")
 
