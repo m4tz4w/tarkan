@@ -15,6 +15,14 @@ from unittest import mock
 FAKE_CLAUDE = """#!/bin/sh
 case "$*" in *slow*) sleep 1;; esac
 case "$*" in *fail*) echo boom >&2; exit 3;; esac
+case "$*" in *stream-json*)
+  echo '{"type":"system","subtype":"init","session_id":"s-1"}'
+  echo 'not json'
+  printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Looking at it"},{"type":"tool_use","name":"Bash","input":{"command":"pytest -q\\nmore"}}]}}'
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/app/x.py"}}]}}'
+  printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s-1","result":"%s"}\\n' "$*"
+  exit 0;;
+esac
 printf '%s\\n' "$@"
 """
 
@@ -82,6 +90,17 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(job["status"], "done")
         self.assertIn("slow task", job["output"])
         self.assertIsNotNone(job["finished"])
+        self.assertEqual(job["progress"], ["says: Looking at it", "Bash: pytest -q", "Read: /app/x.py"])
+        self.assertEqual(job["session_id"], "s-1")
+
+    def test_job_can_continue_a_session(self):
+        job_id = json.loads(self.request("/jobs?session=s-0", "next step")[1])["id"]
+        for _ in range(50):
+            job = json.loads(self.request(f"/jobs/{job_id}")[1])
+            if job["status"] != "running":
+                break
+            time.sleep(0.1)
+        self.assertIn("--resume s-0", job["output"])
 
     def test_failed_job_keeps_the_error(self):
         job_id = json.loads(self.request("/jobs", "fail please")[1])["id"]
@@ -91,6 +110,7 @@ class ServerTest(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertEqual((job["status"], job["output"]), ("failed", "boom\n"))
+        self.assertEqual(job["progress"], [])
 
     def test_setup_runs_once_before_claude(self):
         self.setup.write_text(f"echo ran >> {self.setup_log}\n")

@@ -4,7 +4,10 @@ GET  /healthz     200 once the server runs: the wakeup probe.
 POST /            run claude on the body as prompt and wait for the answer.
                   Fine for short questions: the router cuts requests at 5 min.
 POST /jobs        start claude in the background, answer {"id": ...} at once.
-GET  /jobs/<id>   {"id", "status": running|done|failed, "output", "started", "finished"}.
+                  ?session=<session_id> continues that claude conversation.
+GET  /jobs/<id>   {"id", "status": running|done|failed, "output", "progress",
+                  "session_id", "started", "finished"}. progress lists the
+                  steps so far, one line per tool call or message.
 
 Settings, from the agent's env:
   TARKAN_PLUGIN_DIRS   Claude Code plugin directories, separated by ':'
@@ -24,6 +27,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 PROMPT_FILE = Path(os.environ.get("TARKAN_PROMPT_FILE", "/opt/tarkan/PROMPT.md"))
 SETUP_FILE = Path(os.environ.get("TARKAN_SETUP_FILE", "/opt/tarkan/setup.sh"))
@@ -35,8 +39,16 @@ JOBS = {}
 JOBS_LOCK = threading.Lock()
 
 
-def claude_command(prompt: str) -> list[str]:
+PROGRESS_LINES = 500
+
+
+def claude_command(prompt: str, stream: bool = False, session: str = "") -> list[str]:
     command = ["claude", "-p", "--permission-mode", "bypassPermissions"]
+    if stream:
+        # One JSON event per line while claude works.
+        command += ["--output-format", "stream-json", "--verbose"]
+    if session:
+        command += ["--resume", session]
     for directory in os.environ.get("TARKAN_PLUGIN_DIRS", "").split(":"):
         if directory.strip():
             command += ["--plugin-dir", directory.strip()]
@@ -77,17 +89,72 @@ def run_claude(prompt: str, timeout: float) -> tuple[bool, str]:
     return False, result.stderr or result.stdout
 
 
-def start_job(prompt: str) -> str:
+def describe(event: dict) -> list[str]:
+    """Short progress lines for one stream-json event."""
+    lines = []
+    if event.get("type") == "assistant":
+        for part in event.get("message", {}).get("content", []):
+            if part.get("type") == "tool_use":
+                args = part.get("input", {})
+                detail = (args.get("command") or args.get("file_path") or args.get("pattern")
+                          or args.get("description") or args.get("prompt") or "")
+                lines.append(f"{part.get('name')}: {str(detail).splitlines()[0][:200] if detail else ''}")
+            elif part.get("type") == "text" and part.get("text", "").strip():
+                lines.append("says: " + part["text"].strip().splitlines()[0][:200])
+    return lines
+
+
+def run_job(job_id: str, prompt: str, session: str, timeout: float) -> None:
+    def update(**fields):
+        with JOBS_LOCK:
+            JOBS[job_id].update(fields)
+
+    ok, error = ensure_setup()
+    if not ok:
+        update(status="failed", output=error, finished=time.time())
+        return
+    process = subprocess.Popen(claude_command(prompt, stream=True, session=session),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    timer = threading.Timer(timeout, process.kill)
+    timer.start()
+    result = None
+    for line in process.stdout:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("session_id"):
+            update(session_id=event["session_id"])
+        if event.get("type") == "result":
+            result = event
+        steps = describe(event)
+        if steps:
+            with JOBS_LOCK:
+                progress = JOBS[job_id]["progress"]
+                progress.extend(steps)
+                del progress[:-PROGRESS_LINES]
+    stderr = process.stderr.read()
+    process.wait()
+    timed_out = not timer.is_alive()
+    timer.cancel()
+    if timed_out:
+        update(status="failed", output=f"claude did not finish within {timeout:.0f}s\n",
+               finished=time.time())
+    elif result is not None and not result.get("is_error") and process.returncode == 0:
+        update(status="done", output=result.get("result", ""), finished=time.time())
+    else:
+        output = (result or {}).get("result") or stderr or f"claude exited with {process.returncode}\n"
+        update(status="failed", output=output, finished=time.time())
+
+
+def start_job(prompt: str, session: str = "") -> str:
     job_id = uuid.uuid4().hex[:12]
     with JOBS_LOCK:
-        JOBS[job_id] = {"id": job_id, "status": "running", "output": "",
-                        "started": time.time(), "finished": None}
+        JOBS[job_id] = {"id": job_id, "status": "running", "output": "", "progress": [],
+                        "session_id": session or None, "started": time.time(), "finished": None}
 
     def work():
-        ok, output = run_claude(prompt, float(os.environ.get("TARKAN_JOB_TIMEOUT", "3600")))
-        with JOBS_LOCK:
-            JOBS[job_id].update(status="done" if ok else "failed", output=output,
-                                finished=time.time())
+        run_job(job_id, prompt, session, float(os.environ.get("TARKAN_JOB_TIMEOUT", "3600")))
 
     threading.Thread(target=work, daemon=True).start()
     return job_id
@@ -111,8 +178,9 @@ class Handler(BaseHTTPRequestHandler):
         prompt = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         if not prompt.strip():
             self.reply(400, "send the prompt as the request body\n")
-        elif self.path == "/jobs":
-            self.reply_json(202, {"id": start_job(prompt)})
+        elif self.path == "/jobs" or self.path.startswith("/jobs?"):
+            query = parse_qs(urlparse(self.path).query)
+            self.reply_json(202, {"id": start_job(prompt, query.get("session", [""])[0])})
         elif self.path == "/":
             ok, output = run_claude(prompt, SYNC_TIMEOUT)
             self.reply(200 if ok else 500, output)
