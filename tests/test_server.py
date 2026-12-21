@@ -1,0 +1,99 @@
+import importlib.util
+import json
+import os
+import stat
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+from importlib.resources import as_file, files
+from pathlib import Path
+from unittest import mock
+
+FAKE_CLAUDE = """#!/bin/sh
+case "$*" in *slow*) sleep 1;; esac
+case "$*" in *fail*) echo boom >&2; exit 3;; esac
+printf '%s\\n' "$@"
+"""
+
+
+def load_server():
+    with as_file(files("tarkan").joinpath("runtime", "server.py")) as path:
+        spec = importlib.util.spec_from_file_location("agent_server", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        bin_dir = Path(tmp.name)
+        claude = bin_dir / "claude"
+        claude.write_text(FAKE_CLAUDE)
+        claude.chmod(claude.stat().st_mode | stat.S_IEXEC)
+        self.prompt = bin_dir / "PROMPT.md"
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "TARKAN_PROMPT_FILE": str(self.prompt),
+               "TARKAN_PLUGIN_DIRS": "/app/plugins/a: /app/plugins/b"}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.server_module = load_server()
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), self.server_module.Handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def request(self, path, body=None):
+        req = urllib.request.Request(self.url + path, data=body and body.encode())
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.read().decode()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read().decode()
+
+    def test_sync_prompt_gets_plugins_and_prompt_file(self):
+        self.prompt.write_text("Use the Jira API.")
+        status, body = self.request("/", "-hello")
+        self.assertEqual(status, 200)
+        args = body.splitlines()
+        self.assertEqual(args[:3], ["-p", "--permission-mode", "bypassPermissions"])
+        self.assertIn("--plugin-dir\n/app/plugins/a\n--plugin-dir\n/app/plugins/b", body)
+        self.assertIn("--append-system-prompt\nUse the Jira API.", body)
+        self.assertEqual(args[-2:], ["--", "-hello"])
+
+    def test_job_runs_in_background(self):
+        status, body = self.request("/jobs", "slow task")
+        self.assertEqual(status, 202)
+        job_id = json.loads(body)["id"]
+        self.assertEqual(json.loads(self.request(f"/jobs/{job_id}")[1])["status"], "running")
+        for _ in range(50):
+            job = json.loads(self.request(f"/jobs/{job_id}")[1])
+            if job["status"] != "running":
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["status"], "done")
+        self.assertIn("slow task", job["output"])
+        self.assertIsNotNone(job["finished"])
+
+    def test_failed_job_keeps_the_error(self):
+        job_id = json.loads(self.request("/jobs", "fail please")[1])["id"]
+        for _ in range(50):
+            job = json.loads(self.request(f"/jobs/{job_id}")[1])
+            if job["status"] != "running":
+                break
+            time.sleep(0.1)
+        self.assertEqual((job["status"], job["output"]), ("failed", "boom\n"))
+
+    def test_bad_requests(self):
+        self.assertEqual(self.request("/jobs/nope")[0], 404)
+        self.assertEqual(self.request("/", " ")[0], 400)
+        self.assertEqual(self.request("/healthz"), (200, "ok"))
+
+
+if __name__ == "__main__":
+    unittest.main()

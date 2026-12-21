@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -57,9 +58,12 @@ def build(home: Path, name: str) -> str:
 
     step(f"agent image {repository}")
     needs_git = any(block["name"] == "github" for block in agent.access)
+    prompt = agent_dir / "PROMPT.md"
     with tempfile.TemporaryDirectory() as context:
+        if prompt.is_file():
+            shutil.copy(prompt, Path(context, "PROMPT.md"))
         Path(context, "Dockerfile").write_text(
-            agent_dockerfile(project_image, runtime_image, user, needs_git))
+            agent_dockerfile(project_image, runtime_image, user, needs_git, prompt.is_file()))
         run(["docker", "build", "-t", f"{repository}:latest", context])
     check_image(f"{repository}:latest", needs_git)
     pushed = run(["docker", "push", f"{repository}:latest"], capture=True)
@@ -79,7 +83,8 @@ def build(home: Path, name: str) -> str:
     return template_name
 
 
-def agent_dockerfile(project_image: str, runtime_image: str, user: str, needs_git: bool) -> str:
+def agent_dockerfile(project_image: str, runtime_image: str, user: str, needs_git: bool,
+                     has_prompt: bool = False) -> str:
     """The runtime layered over the user's image, which keeps its user and workdir."""
     lines = [f"FROM {project_image}", "USER root"]
     if needs_git:
@@ -91,6 +96,7 @@ def agent_dockerfile(project_image: str, runtime_image: str, user: str, needs_gi
         )
     lines += [
         f"COPY --from={runtime_image} /opt/tarkan /opt/tarkan",
+        *(["COPY PROMPT.md /opt/tarkan/PROMPT.md"] if has_prompt else []),
         "ENV PATH=/opt/tarkan/bin:$PATH",
         f"USER {user or 'root'}",
         # Replaces the project's own ENTRYPOINT and CMD.
