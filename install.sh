@@ -30,6 +30,8 @@ CONTEXT=kind-$CLUSTER
 # Markers: a step writes its own only after it fully succeeded.
 CLUSTER_DONE=$VAR/.cluster-ready
 SUBSTRATE_DONE=$VAR/.substrate-installed
+# Worker image built from the same substrate commit; tarkan up puts it in the pool.
+WORKER_IMAGES=$VAR/worker-images.txt
 
 step() { printf '\n==> %s\n' "$*"; }
 ok()   { printf '  ok    %s\n' "$*"; }
@@ -104,7 +106,7 @@ create_cluster() {
     ok "already there"
     return
   fi
-  rm -f "$CLUSTER_DONE" "$SUBSTRATE_DONE"
+  rm -f "$CLUSTER_DONE" "$SUBSTRATE_DONE" "$WORKER_IMAGES"
   (cd "$SUBSTRATE" && hack/create-kind-cluster.sh)
   touch "$CLUSTER_DONE"
   ok "created"
@@ -123,6 +125,23 @@ install_substrate() {
     --ingress-allowed-spiffe-ids spiffe://cluster.local/ns/ate-system/sa/atenet-client)
   echo "$SUBSTRATE_COMMIT" > "$SUBSTRATE_DONE"
   ok "installed"
+}
+
+build_worker_image() {
+  step "Worker image"
+  # The first line records the substrate commit the images were built from.
+  if [[ -f $WORKER_IMAGES && $(head -1 "$WORKER_IMAGES") == "# $SUBSTRATE_COMMIT" ]]; then
+    ok "already built: $(sed -n 's/^ateworker-microvm: //p' "$WORKER_IMAGES")"
+    return
+  fi
+  local out
+  out=$(cd "$SUBSTRATE" && go run ./cmd/ate-setup publish worker-images \
+    --no-dev-env --kind --kind-cluster-name "$CLUSTER" --context "$CONTEXT")
+  grep -q '^ateworker-microvm: .*@sha256:' <<<"$out" \
+    || die "ate-setup printed no ateworker-microvm image:
+$out"
+  { echo "# $SUBSTRATE_COMMIT"; grep '^ateworker-' <<<"$out"; } > "$WORKER_IMAGES"
+  ok "$(sed -n 's/^ateworker-microvm: //p' "$WORKER_IMAGES")"
 }
 
 install_tools() {
@@ -164,6 +183,7 @@ mkdir -p "$VAR"
 fetch_substrate
 create_cluster
 install_substrate
+build_worker_image
 install_tools
 install_cli
 
