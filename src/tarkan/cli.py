@@ -1,6 +1,7 @@
 """Command line entry point: one subparser per command."""
 
 import argparse
+import getpass
 import subprocess
 import sys
 
@@ -9,7 +10,8 @@ import yaml
 from tarkan import paths
 from tarkan.config import ConfigError, load_agent
 from tarkan.init import init
-from tarkan.platform import apply, load_workers, render_platform, worker_image
+from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
+from tarkan.secrets import parse_target, save, secret_data
 from tarkan.render import render_egress, render_template
 
 
@@ -26,9 +28,16 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("agent", help="directory name in ~/.tarkan/agents")
     command.set_defaults(run=run_render)
 
-    command = commands.add_parser("apply", help="make the cluster match config.yaml: the worker pool")
+    command = commands.add_parser("apply", help="make the cluster match ~/.tarkan: worker pool and spaces")
     command.add_argument("--dry-run", action="store_true", help="only print what would be applied")
     command.set_defaults(run=run_apply)
+
+    command = commands.add_parser("secret", help="manage the secrets agents use")
+    secret_commands = command.add_subparsers(required=True, metavar="SUBCOMMAND")
+    command = secret_commands.add_parser("set", help="save a token; you are asked for it")
+    command.add_argument("target", help="<space>/<secret>, e.g. private/claude")
+    command.add_argument("--key", default="token", help="key in the secret (default: token)")
+    command.set_defaults(run=run_secret_set)
 
     args = parser.parse_args(argv)
     try:
@@ -63,13 +72,23 @@ def run_render(args: argparse.Namespace) -> None:
 
 def run_apply(args: argparse.Namespace) -> None:
     home = paths.home()
-    manifests = render_platform(load_workers(home), worker_image(home))
+    spaces = load_spaces(home)
+    manifests = render_platform(load_workers(home), worker_image(home), spaces)
     if args.dry_run:
         print(yaml.safe_dump_all(manifests, sort_keys=False), end="")
+        print(f"# atespaces: {', '.join(spaces) or 'none, there are no agents yet'}")
         return
-    apply(home, manifests)
+    apply(home, manifests, spaces)
     print("Workers are starting. To watch them:")
     print(f"  KUBECONFIG={home}/var/kubeconfig kubectl get pods -n tarkan -w")
+
+
+def run_secret_set(args: argparse.Namespace) -> None:
+    space, name = parse_target(args.target)
+    # Not echoed, and never passed on a command line or written to a file.
+    data = secret_data(name, args.key, getpass.getpass(f"{name} {args.key} (hidden): "))
+    save(paths.home(), space, name, data)
+    print(f"saved {', '.join(data)} in {name}, space {space}")
 
 
 def to_yaml(data: dict) -> str:

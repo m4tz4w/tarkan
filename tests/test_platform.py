@@ -4,7 +4,7 @@ from pathlib import Path
 
 from tarkan.config import ConfigError
 from tarkan.init import init
-from tarkan.platform import load_workers, render_platform, worker_image
+from tarkan.platform import load_spaces, load_workers, render_platform, worker_image
 
 
 class PlatformTest(unittest.TestCase):
@@ -17,7 +17,8 @@ class PlatformTest(unittest.TestCase):
     def test_pool_from_starter_config(self):
         (self.home / "var/worker-images.txt").write_text(
             "# abc\nateworker-gvisor: reg/g@sha256:1\nateworker-microvm: reg/m@sha256:2\n")
-        namespace, pool = render_platform(load_workers(self.home), worker_image(self.home))
+        namespace, pool, policy = render_platform(
+            load_workers(self.home), worker_image(self.home), [])
         self.assertEqual(namespace["metadata"]["name"], "tarkan")
         self.assertEqual(pool["metadata"]["labels"], {"workload": "tarkan"})
         self.assertEqual(pool["spec"]["replicas"], 3)
@@ -26,6 +27,25 @@ class PlatformTest(unittest.TestCase):
             "limits": {"cpu": "3", "memory": "6656Mi"},
             "requests": {"cpu": "250m", "memory": "6656Mi"},
         })
+
+    def test_spaces_come_from_agents(self):
+        for agent, space in (("a", "work"), ("b", "private"), ("c", "work")):
+            (self.home / "agents" / agent).mkdir()
+            (self.home / "agents" / agent / "agent.yaml").write_text(f"space: {space}")
+        (self.home / "agents" / "notes").mkdir()  # no agent.yaml: not an agent
+        spaces = load_spaces(self.home)
+        self.assertEqual(spaces, ["private", "work"])
+
+        manifests = render_platform(load_workers(self.home), "img", spaces)
+        names = [(m["kind"], m["metadata"]["name"]) for m in manifests]
+        self.assertIn(("Namespace", "private-secrets"), names)
+        self.assertIn(("Namespace", "work-secrets"), names)
+        policy = manifests[-1]
+        self.assertEqual(policy["metadata"]["namespace"], "ate-system")
+        self.assertEqual(policy["data"]["namespace-policy.yaml"], (
+            "policies:\n"
+            "- atespace: private\n  allowedNamespaces:\n  - private-secrets\n"
+            "- atespace: work\n  allowedNamespaces:\n  - work-secrets\n"))
 
     def test_worker_image_needs_install(self):
         with self.assertRaisesRegex(ConfigError, "run install.sh"):
