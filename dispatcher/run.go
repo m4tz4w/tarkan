@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -49,20 +50,12 @@ func runRun(ctx context.Context, kubeconfig string, args []string) error {
 		return err
 	}
 	actor := resources.ActorRef{Atespace: config.Space, Name: flags.Arg(1)}
-	err = withSubstrate(ctx, kubeconfig, func(client ateapi.ControlClient) error {
-		ctx, cancel := context.WithTimeout(ctx, apiTimeout)
-		defer cancel()
-		if err := ensureActor(ctx, client, agent, actor, *template); err != nil {
-			return err
-		}
-		// Before the first task: the gateway denies everything without a policy.
-		return setEgress(ctx, client, actor, policy)
-	})
+	err = prepareActor(ctx, kubeconfig, agent, actor, *template, policy)
 	if err != nil || prompt == "" {
 		return err
 	}
 
-	over, err := runTask(ctx, kubeconfig, actor, prompt, *newContext)
+	over, err := runTask(ctx, context.Background(), kubeconfig, actor, prompt, *newContext, printer)
 	if *keep {
 		return err
 	}
@@ -73,12 +66,28 @@ func runRun(ctx context.Context, kubeconfig string, args []string) error {
 	return errors.Join(err, suspend(ctx, kubeconfig, actor))
 }
 
+// prepareActor makes sure that the actor exists and has the agent's current
+// egress policy. It does not wake the actor.
+func prepareActor(ctx context.Context, kubeconfig, agent string, actor resources.ActorRef, template string, policy *ateapi.EgressPolicy) error {
+	return withSubstrate(ctx, kubeconfig, func(client ateapi.ControlClient) error {
+		ctx, cancel := context.WithTimeout(ctx, apiTimeout)
+		defer cancel()
+		if err := ensureActor(ctx, client, agent, actor, template); err != nil {
+			return err
+		}
+		// Before the first task: the gateway denies everything without a policy.
+		return setEgress(ctx, client, actor, policy)
+	})
+}
+
 // loadAgent asks tarkan's CLI, which owns agent.yaml and the access blocks.
 func loadAgent(ctx context.Context, agent string) (agentConfig, *ateapi.EgressPolicy, error) {
 	var config agentConfig
-	command := exec.CommandContext(ctx, "tarkan", "render", agent, "--json")
-	command.Stderr = os.Stderr
-	output, err := command.Output()
+	output, err := exec.CommandContext(ctx, "tarkan", "render", agent, "--json").Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return config, nil, fmt.Errorf("tarkan render %s: %s", agent, strings.TrimSpace(string(exit.Stderr)))
+	}
 	if err != nil {
 		return config, nil, fmt.Errorf("tarkan render %s: %w", agent, err)
 	}
@@ -189,13 +198,22 @@ func setEgress(ctx context.Context, client ateapi.ControlClient, actor resources
 }
 
 // runTask runs the prompt in the actor. over says that nothing runs in the
-// agent any more, so the actor can be suspended.
-func runTask(ctx context.Context, kubeconfig string, actor resources.ActorRef, prompt string, newContext bool) (over bool, err error) {
-	client, err := connectAgent(ctx, kubeconfig, actor)
+// agent any more, so the actor can be suspended. The end of stop cancels the
+// task in the agent; the end of ctx only stops watching it.
+func runTask(ctx, stop context.Context, kubeconfig string, actor resources.ActorRef, prompt string, newContext bool, report reporter) (over bool, err error) {
+	connectCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	detach := context.AfterFunc(stop, cancel)
+	client, err := connectAgent(connectCtx, kubeconfig, actor, report)
+	detach() // from now on stop must not break the connection
 	if err != nil {
-		return false, err
+		// After a stop the actor has no task from here, but it may be waking up.
+		return stop.Err() != nil, err
 	}
 	defer client.Destroy()
+	if stop.Err() != nil {
+		return true, stop.Err()
+	}
 
 	contextID := ""
 	if !newContext {
@@ -203,7 +221,7 @@ func runTask(ctx context.Context, kubeconfig string, actor resources.ActorRef, p
 			return false, err
 		}
 	}
-	state, err := watch(ctx, client, prompt, contextID)
+	state, err := watch(ctx, stop, client, prompt, contextID, report)
 	if !state.Terminal() {
 		return false, err
 	}

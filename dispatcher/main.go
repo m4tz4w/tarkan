@@ -17,6 +17,8 @@ const usage = `usage: dispatcher [-kubeconfig FILE] COMMAND
         create the actor if needed, run the task, then suspend the actor
   send [-context ID] <atespace>/<actor> <prompt>
         run a task in an actor and watch it
+  serve [-listen ADDRESS:PORT]
+        accept tasks over A2A and run them in the background
   suspend <atespace>/<actor>
   actors [-atespace NAME]
 `
@@ -44,6 +46,8 @@ func main() {
 		err = runActors(ctx, *kubeconfig, args[1:])
 	case "run":
 		err = runRun(ctx, *kubeconfig, args[1:])
+	case "serve":
+		err = runServe(ctx, *kubeconfig, args[1:])
 	case "suspend":
 		err = runSuspend(ctx, *kubeconfig, args[1:])
 	case "send":
