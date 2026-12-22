@@ -5,7 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -24,8 +24,8 @@ const (
 	agentPort = 8080
 	// resumeTimeout limits the wait for a suspended actor to wake up.
 	resumeTimeout = 2 * time.Minute
-	// roomInterval is the pause between tries when all workers are busy.
-	roomInterval = 5 * time.Second
+	// retryInterval is the pause between tries to reach an actor.
+	retryInterval = 5 * time.Second
 )
 
 // reporter receives what happens to a task. Both functions are called in the
@@ -74,24 +74,12 @@ func connectAgent(ctx context.Context, kubeconfig string, actor resources.ActorR
 	}
 	// Every connection of this HTTP client is a tunnel to the actor, whatever
 	// the host in the URL says. There is no client timeout: streams are long.
-	httpClient := &http.Client{Transport: &http.Transport{
+	httpClient := &http.Client{Transport: &actorTransport{&http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialActor(ctx, router, actor)
 		},
-	}}
-	resolver := agentcard.NewResolver(httpClient)
-	card, err := resolver.Resolve(ctx, "http://"+actor.Name)
-	if noRoom(err) {
-		report.note("all workers are busy, waiting for a free place")
-	}
-	for noRoom(err) {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(roomInterval):
-		}
-		card, err = resolver.Resolve(ctx, "http://"+actor.Name)
-	}
+	}}}
+	card, err := readCard(ctx, httpClient, actor, report)
 	if err != nil {
 		return nil, fmt.Errorf("read the agent card of %s: %w", actor, err)
 	}
@@ -100,6 +88,58 @@ func connectAgent(ctx context.Context, kubeconfig string, actor resources.ActorR
 		return nil, fmt.Errorf("create an A2A client for %s: %w", actor, err)
 	}
 	return client, nil
+}
+
+// readCard is the first request to an actor, so it is the one that waits: for a
+// free worker without a limit, for the actor to wake up at most resumeTimeout.
+func readCard(ctx context.Context, httpClient *http.Client, actor resources.ActorRef, report reporter) (*a2a.AgentCard, error) {
+	resolver := agentcard.NewResolver(httpClient)
+	deadline, told := time.Now().Add(resumeTimeout), false
+	for {
+		card, err := resolver.Resolve(ctx, "http://"+actor.Name)
+		var unavailable *unavailableError
+		switch {
+		case noRoom(err):
+			if !told {
+				report.note("all workers are busy, waiting for a free place")
+				told = true
+			}
+			deadline = time.Now().Add(resumeTimeout)
+		case errors.As(err, &unavailable) && time.Now().Before(deadline):
+		default:
+			return card, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(retryInterval):
+		}
+	}
+}
+
+// actorTransport turns the router's 503 into an error that says why. The agent
+// server itself never answers 503.
+type actorTransport struct{ base http.RoundTripper }
+
+type unavailableError struct{ reason string }
+
+func (e *unavailableError) Error() string { return "the router answered 503: " + e.reason }
+
+func (t *actorTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(request)
+	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
+		return response, err
+	}
+	defer response.Body.Close()
+	reason, _ := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+	return nil, &unavailableError{strings.TrimSpace(string(reason))}
+}
+
+// CloseIdleConnections lets http.Client close the tunnels.
+func (t *actorTransport) CloseIdleConnections() {
+	if base, ok := t.base.(*http.Transport); ok {
+		base.CloseIdleConnections()
+	}
 }
 
 // noRoom recognizes the router's answer when no worker can take the actor.
@@ -122,61 +162,6 @@ func dialActor(ctx context.Context, router *ateclient.RouterDialer, actor resour
 			return nil, ctx.Err()
 		case <-time.After(time.Second):
 		}
-	}
-}
-
-// watch sends the prompt and reports the events of its task until the end. The
-// state it returns is terminal only if the task is really over; the error also
-// reports a task that did not complete.
-//
-// The end of stop asks the agent to cancel the task. watch goes on until the
-// agent confirms it, unlike at the end of ctx, which only drops the stream.
-func watch(ctx, stop context.Context, client *a2aclient.Client, prompt, contextID string, report reporter) (a2a.TaskState, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel() // ends cancelOnStop
-
-	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(prompt))
-	message.ContextID = contextID
-	var taskID a2a.TaskID
-	var state a2a.TaskState
-	request := &a2a.SendMessageRequest{Message: message}
-	for event, err := range client.SendStreamingMessage(ctx, request) {
-		if err != nil {
-			if taskID != "" {
-				return state, fmt.Errorf("lost the stream, task %s goes on in the agent: %w", taskID, err)
-			}
-			return state, fmt.Errorf("send the message: %w", err)
-		}
-		switch event := event.(type) {
-		case *a2a.Task:
-			if taskID == "" {
-				go cancelOnStop(ctx, stop, client, event.ID)
-			}
-			taskID, state = event.ID, event.Status.State
-		case *a2a.TaskStatusUpdateEvent:
-			state = event.Status.State
-		}
-		report.event(event)
-	}
-	switch {
-	case !state.Terminal():
-		return state, fmt.Errorf("the stream ended early, task %s goes on in the agent", taskID)
-	case state != a2a.TaskStateCompleted:
-		return state, fmt.Errorf("task %s ended as %s", taskID, shortState(state))
-	}
-	return state, nil
-}
-
-// cancelOnStop cancels the agent's task when stop ends before ctx.
-func cancelOnStop(ctx, stop context.Context, client *a2aclient.Client, taskID a2a.TaskID) {
-	select {
-	case <-ctx.Done():
-		return
-	case <-stop.Done():
-	}
-	_, err := client.CancelTask(ctx, &a2a.CancelTaskRequest{ID: taskID})
-	if err != nil && ctx.Err() == nil {
-		log.Printf("cancel task %s in the agent: %v", taskID, err)
 	}
 }
 
