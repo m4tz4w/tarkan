@@ -10,6 +10,8 @@ POST /a2a         A2A 1.0 over JSON-RPC (send the header "A2A-Version: 1.0"):
                   A contextId from an earlier task continues its conversation.
     GetTask       the task's state, progress (status and history) and result
                   (artifacts).
+    CancelTask    stops claude and what it runs.
+    ListTasks     all tasks, latest update first; filter by contextId, status.
 A contextId is also the claude session id, so claude --resume accepts it.
 
 Settings, from the agent's env:
@@ -23,6 +25,7 @@ gateway, so it can log tools in with placeholders. A failed setup is retried
 on the next request.
 """
 
+import contextlib
 import json
 import os
 import signal
@@ -43,6 +46,11 @@ setup_done = False
 A2A_VERSION = "1.0"
 # Progress messages kept in a task's history, after the user's own message.
 HISTORY_LIMIT = 500
+# Seconds claude gets to end its own commands before it is killed.
+STOP_GRACE = 5
+TASK_STATES = {f"TASK_STATE_{name}" for name in (
+    "SUBMITTED", "WORKING", "COMPLETED", "FAILED", "CANCELED", "INPUT_REQUIRED", "REJECTED",
+    "AUTH_REQUIRED")}
 
 # Guards TASKS, SESSIONS and the fields of every task.
 LOCK = threading.Lock()
@@ -135,6 +143,9 @@ class Task:
         self.artifacts = []
         self.history = [self.message("ROLE_USER", prompt, message_id)]
         self.finished = threading.Event()
+        self.canceled = False
+        self.process = None
+        self.killer = None
         self.set_status("TASK_STATE_SUBMITTED")
 
     def message(self, role: str, text: str, message_id: str = "") -> dict:
@@ -158,13 +169,29 @@ class Task:
             self.artifacts.append({"artifactId": "result", "name": "result",
                                    "parts": [{"text": output}]})
             self.set_status("TASK_STATE_COMPLETED")
+        elif self.canceled:
+            self.set_status("TASK_STATE_CANCELED")
         else:
             self.set_status("TASK_STATE_FAILED", output)
         self.finished.set()
 
-    def to_json(self, history_length: int | None = None) -> dict:
-        data = {"id": self.id, "contextId": self.context_id, "status": self.status,
-                "artifacts": list(self.artifacts)}
+    def stop(self) -> None:
+        """Ask claude to end; kill it if it does not."""
+        if self.process and not self.killer:
+            self.signal(signal.SIGTERM)
+            self.killer = threading.Timer(STOP_GRACE, self.signal, [signal.SIGKILL])
+            self.killer.daemon = True
+            self.killer.start()
+
+    def signal(self, number: int) -> None:
+        # The whole group: claude's children can keep its stdout open.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.process.pid, number)
+
+    def to_json(self, history_length: int | None = None, artifacts: bool = True) -> dict:
+        data = {"id": self.id, "contextId": self.context_id, "status": self.status}
+        if artifacts:
+            data["artifacts"] = list(self.artifacts)
         if history_length != 0:
             data["history"] = self.history[-(history_length or 0):]
         return data
@@ -194,23 +221,25 @@ def run_claude(task: Task, prompt: str, timeout: float) -> tuple[bool, str]:
     ok, error = ensure_setup()
     if not ok:
         return False, error
-    with LOCK:
-        task.set_status("TASK_STATE_WORKING")
-        resume = SESSIONS[task.context_id]
     timed_out = threading.Event()
     result = None
     # stderr goes to a file: a pipe nobody reads would block claude once full.
     with tempfile.TemporaryFile("w+") as stderr:
-        process = subprocess.Popen(claude_command(prompt, task.context_id, resume),
-                                   stdout=subprocess.PIPE, stderr=stderr, text=True,
-                                   start_new_session=True)
+        with LOCK:
+            if task.canceled:
+                return False, ""
+            task.set_status("TASK_STATE_WORKING")
+            command = claude_command(prompt, task.context_id, SESSIONS[task.context_id])
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr, text=True,
+                                       start_new_session=True)
+            task.process = process
 
-        def stop():
+        def on_timeout():
             timed_out.set()
-            # The whole group: claude's own children keep stdout open too.
-            os.killpg(process.pid, signal.SIGKILL)
+            with LOCK:
+                task.stop()
 
-        timer = threading.Timer(timeout, stop)
+        timer = threading.Timer(timeout, on_timeout)
         timer.start()
         try:
             for line in process.stdout:
@@ -229,6 +258,9 @@ def run_claude(task: Task, prompt: str, timeout: float) -> tuple[bool, str]:
         finally:
             timer.cancel()
             process.stdout.close()
+            with LOCK:
+                if task.killer:
+                    task.killer.cancel()
         stderr.seek(0)
         errors = stderr.read()
     if result is not None and not result.get("is_error") and process.returncode == 0:
@@ -316,7 +348,62 @@ def get_task(params: dict) -> dict:
         return find_task(params.get("id")).to_json(length)
 
 
-METHODS = {"SendMessage": send_message, "GetTask": get_task}
+def cancel_task(params: dict) -> dict:
+    with LOCK:
+        task = find_task(params.get("id"))
+        if task.finished.is_set():
+            raise A2AError(-32002, f"Task is already over: {task.state}", "TASK_NOT_CANCELABLE")
+        task.canceled = True
+        task.stop()
+    # Not for ever: a task that still waits for setup.sh ends only after it.
+    task.finished.wait(STOP_GRACE + 5)
+    with LOCK:
+        return task.to_json()
+
+
+def list_tasks(params: dict) -> dict:
+    length = history_length(params)
+    size = params.get("pageSize", 50)
+    if type(size) is not int or not 1 <= size <= 100:
+        raise invalid_params("pageSize must be a number from 1 to 100")
+    state = params.get("status")
+    if state and state not in TASK_STATES:
+        raise invalid_params(f"status must be one of {', '.join(sorted(TASK_STATES))}")
+    after = params.get("statusTimestampAfter")
+    if after:
+        try:
+            after = parse_time(after)
+        except (ValueError, TypeError, AttributeError):
+            raise invalid_params("statusTimestampAfter must be like 2026-01-31T10:00:00Z") from None
+
+    def position(task: Task) -> str:
+        return f"{task.status['timestamp']} {task.id}"
+
+    with LOCK:
+        found = [task for task in TASKS.values()
+                 if (not params.get("contextId") or task.context_id == params["contextId"])
+                 and (not state or task.state == state)
+                 and (not after or parse_time(task.status["timestamp"]) >= after)]
+        found.sort(key=position, reverse=True)
+        # A page token is the position of the last task on the page before.
+        token = params.get("pageToken")
+        rest = [task for task in found if position(task) < str(token)] if token else found
+        page = rest[:size]
+        return {"tasks": [task.to_json(length, bool(params.get("includeArtifacts")))
+                          for task in page],
+                "nextPageToken": position(page[-1]) if len(rest) > size else "",
+                "pageSize": size, "totalSize": len(found)}
+
+
+def parse_time(text: str) -> datetime:
+    time = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if time.tzinfo is None:
+        raise ValueError("no time zone")
+    return time
+
+
+METHODS = {"SendMessage": send_message, "GetTask": get_task, "CancelTask": cancel_task,
+           "ListTasks": list_tasks}
 
 
 def call(request, version: str) -> dict:

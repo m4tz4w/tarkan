@@ -14,7 +14,7 @@ from unittest import mock
 
 # Prints its arguments, one per line, as the result.
 FAKE_CLAUDE = """#!/usr/bin/env python3
-import json, sys, time
+import json, signal, sys, time
 def event(**fields): print(json.dumps(fields), flush=True)
 def says(*content): event(type="assistant", message={"content": list(content)})
 prompt = sys.argv[-1]
@@ -26,6 +26,8 @@ says({"type": "text", "text": "Looking at it"},
      {"type": "tool_use", "name": "Bash", "input": {"command": "pytest -q\\nmore"}})
 if "slow" in prompt:
     time.sleep(1)
+if "stubborn" in prompt:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if "hang" in prompt:
     time.sleep(30)
 says({"type": "tool_use", "name": "Read", "input": {"file_path": "/app/x.py"}})
@@ -142,6 +144,58 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(task["status"]["state"], "TASK_STATE_FAILED")
         self.assertIn("did not finish", task["status"]["message"]["parts"][0]["text"])
 
+    def start_and_cancel(self, text):
+        task = self.send(text, {"returnImmediately": True})["result"]["task"]
+        for _ in range(100):
+            task = self.rpc("GetTask", {"id": task["id"]})["result"]
+            if len(task["history"]) > 1:  # claude is up and past its first step
+                break
+            time.sleep(0.05)
+        return self.rpc("CancelTask", {"id": task["id"]})["result"]
+
+    def test_cancel_stops_claude_and_frees_the_context(self):
+        task = self.start_and_cancel("hang")
+        self.assertEqual(task["status"]["state"], "TASK_STATE_CANCELED")
+        self.assertIsNotNone(self.server_module.TASKS[task["id"]].process.poll())
+        self.assertEqual(self.rpc("CancelTask", {"id": task["id"]})["error"]["code"], -32002)
+        self.assertIn("--resume", self.output(self.run_task("go on", contextId=task["contextId"])))
+
+    def test_cancel_kills_a_claude_that_does_not_stop(self):
+        self.server_module.STOP_GRACE = 0.3
+        task = self.start_and_cancel("stubborn hang")
+        self.assertEqual(task["status"]["state"], "TASK_STATE_CANCELED")
+
+    def test_cancel_during_setup_never_starts_claude(self):
+        self.setup.write_text("sleep 0.5\n")
+        task = self.send("one", {"returnImmediately": True})["result"]["task"]
+        task = self.rpc("CancelTask", {"id": task["id"]})["result"]
+        self.assertEqual(task["status"]["state"], "TASK_STATE_CANCELED")
+        self.assertIsNone(self.server_module.TASKS[task["id"]].process)
+
+    def test_list_tasks(self):
+        one, two, failed = (self.run_task(text) for text in ("one", "two", "fail"))
+
+        def ids(**params):
+            answer = self.rpc("ListTasks", params)["result"]
+            return [task["id"] for task in answer["tasks"]]
+
+        self.assertEqual(ids(), [failed["id"], two["id"], one["id"]])
+        self.assertEqual(ids(contextId=one["contextId"]), [one["id"]])
+        self.assertEqual(ids(status="TASK_STATE_FAILED"), [failed["id"]])
+        self.assertEqual(ids(statusTimestampAfter=two["status"]["timestamp"]),
+                         [failed["id"], two["id"]])
+        first = self.rpc("ListTasks", {"pageSize": 2, "historyLength": 0})["result"]
+        self.assertEqual((first["pageSize"], first["totalSize"]), (2, 3))
+        self.assertNotIn("artifacts", first["tasks"][0])
+        self.assertNotIn("history", first["tasks"][0])
+        last = self.rpc("ListTasks", {"pageSize": 2, "pageToken": first["nextPageToken"],
+                                      "includeArtifacts": True})["result"]
+        self.assertEqual([task["id"] for task in last["tasks"]], [one["id"]])
+        self.assertEqual(last["nextPageToken"], "")
+        self.assertEqual(last["tasks"][0]["artifacts"], one["artifacts"])
+        for bad in ({"pageSize": 0}, {"status": "done"}, {"statusTimestampAfter": "today"}):
+            self.assertEqual(self.rpc("ListTasks", bad)["error"]["code"], -32602)
+
     def test_errors(self):
         done = self.run_task("one")
 
@@ -153,6 +207,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(code(self.rpc("GetTask", {"id": done["id"]}, version="")), -32009)
         self.assertEqual(code(self.rpc("GetTask", [])), -32602)
         self.assertEqual(code(self.rpc("Nope", {})), -32601)
+        self.assertEqual(code(self.rpc("CancelTask", {"id": "nope"})), -32001)
         self.assertEqual(code(self.rpc("SendStreamingMessage", {})), -32004)
         self.assertEqual(code(self.rpc("ListTaskPushNotificationConfigs", {})), -32003)
         self.assertEqual(code(self.rpc("SendMessage", {})), -32602)
