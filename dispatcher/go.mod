@@ -60,6 +60,7 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-// The module path sits under go.ate.dev/substrate so it may import
-// substrate's internal/ packages. Points at a substrate clone next to tarkan/.
-replace go.ate.dev/substrate => ../../substrate
+// The module path sits under go.ate.dev/substrate so it may import substrate's
+// internal/ packages. This is the pinned clone that install.sh makes, seen from
+// a tarkan clone in the home directory.
+replace go.ate.dev/substrate => ../../.tarkan/var/substrate
