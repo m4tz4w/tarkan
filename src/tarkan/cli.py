@@ -5,10 +5,11 @@ import getpass
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import yaml
 
-from tarkan import paths
+from tarkan import client, paths
 from tarkan.build import build
 from tarkan.config import ConfigError, load_agent
 from tarkan.init import init
@@ -47,10 +48,34 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("--key", default="token", help="key in the secret (default: token)")
     command.set_defaults(run=run_secret_set)
 
+    # The commands below only talk to the dispatcher, so they work on any machine.
+    command = commands.add_parser("send", help="hand a task to the dispatcher; it goes on without you")
+    command.add_argument("actor", help="who does it, e.g. proj-123; created if needed")
+    source = command.add_mutually_exclusive_group(required=True)
+    source.add_argument("prompt", nargs="?", help="the task")
+    source.add_argument("-f", "--file", help="read the task from a file, - for stdin")
+    command.add_argument("--agent", default="", help="default: the name in ~/.config/tarkan/agent")
+    command.add_argument("--new", action="store_true", help="start a new conversation in the actor")
+    command.set_defaults(run=run_send)
+
+    command = commands.add_parser("tasks", help="list the dispatcher's tasks, newest first")
+    command.set_defaults(run=run_tasks)
+
+    command = commands.add_parser("status", help="show a task: its state, last steps and result")
+    command.add_argument("task", help="actor name (its latest task) or task id")
+    command.set_defaults(run=run_status)
+
+    command = commands.add_parser("cancel", help="stop a task and suspend its actor")
+    command.add_argument("task", help="actor name (its unfinished task) or task id")
+    command.set_defaults(run=run_cancel)
+
+    command = commands.add_parser("check", help="check the connection to the dispatcher")
+    command.set_defaults(run=run_check)
+
     args = parser.parse_args(argv)
     try:
         args.run(args)
-    except (ConfigError, OSError) as err:
+    except (ConfigError, client.DispatcherError, OSError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as err:
@@ -109,6 +134,33 @@ def run_secret_set(args: argparse.Namespace) -> None:
     data = secret_data(name, args.key, token, user)
     save(paths.home(), space, name, data)
     print(f"saved {', '.join(data)} in {name}, space {space}")
+
+
+def run_send(args: argparse.Namespace) -> None:
+    if args.file == "-":
+        prompt = sys.stdin.read()
+    elif args.file:
+        prompt = Path(args.file).read_text(encoding="utf-8")
+    else:
+        prompt = args.prompt
+    print(client.describe(client.send(args.actor, prompt, args.agent, args.new)))
+
+
+def run_tasks(args: argparse.Namespace) -> None:
+    for task in client.tasks():
+        print(client.summary(task))
+
+
+def run_status(args: argparse.Namespace) -> None:
+    print(client.describe(client.status(args.task)))
+
+
+def run_cancel(args: argparse.Namespace) -> None:
+    print(client.describe(client.cancel(args.task)))
+
+
+def run_check(args: argparse.Namespace) -> None:
+    print(f"ok: {client.check()} at {client.address()}")
 
 
 def to_yaml(data: dict) -> str:
