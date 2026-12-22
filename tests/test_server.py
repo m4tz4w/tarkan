@@ -144,6 +144,57 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(task["status"]["state"], "TASK_STATE_FAILED")
         self.assertIn("did not finish", task["status"]["message"]["parts"][0]["text"])
 
+    def open_stream(self, method, params):
+        body = json.dumps({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
+        req = urllib.request.Request(self.url + "/a2a", data=body.encode(),
+                                     headers={"A2A-Version": "1.0"})
+        resp = urllib.request.urlopen(req, timeout=10)
+        self.addCleanup(resp.close)
+        self.assertEqual(resp.headers["Content-Type"], "text/event-stream")
+        return resp
+
+    def events(self, resp):
+        lines = [line for line in resp.read().decode().split("\n\n") if line.startswith("data: ")]
+        answers = [json.loads(line.removeprefix("data: ")) for line in lines]
+        self.assertEqual({answer["id"] for answer in answers}, {7})
+        return [answer["result"] for answer in answers]
+
+    def steps(self, events):
+        return [event["statusUpdate"]["status"]["message"]["parts"][0]["text"]
+                for event in events if "message" in event.get("statusUpdate", {}).get("status", {})]
+
+    def test_streaming_message_sends_every_step_and_the_result(self):
+        self.setup.write_text("sleep 0.3\n")  # subscribed before claude starts
+        message = {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "go"}]}
+        events = self.events(self.open_stream("SendStreamingMessage", {"message": message}))
+        task = events[0]["task"]
+        self.assertEqual(self.steps(events), ["Looking at it", "Bash: pytest -q", "Read: /app/x.py"])
+        self.assertIn("go", events[-2]["artifactUpdate"]["artifact"]["parts"][0]["text"])
+        self.assertEqual(events[-1]["statusUpdate"]["status"]["state"], "TASK_STATE_COMPLETED")
+        self.assertEqual({(e["statusUpdate"]["taskId"], e["statusUpdate"]["contextId"])
+                          for e in events if "statusUpdate" in e}, {(task["id"], task["contextId"])})
+
+    def test_subscribers_get_the_same_events_and_may_leave(self):
+        self.server_module.KEEPALIVE = 0.1
+        self.setup.write_text("sleep 0.5\n")
+        task = self.send("slow", {"returnImmediately": True})["result"]["task"]
+        self.open_stream("SubscribeToTask", {"id": task["id"]}).close()
+        streams = [self.open_stream("SubscribeToTask", {"id": task["id"]}) for _ in range(2)]
+        self.assertTrue(streams[0].readline().startswith(b"data: "))
+        self.assertEqual(streams[0].readline(), b"\n")
+        self.assertEqual(streams[0].readline(), b": keepalive\n")
+        first, second = (self.events(stream) for stream in streams)
+        self.assertEqual(second[0]["task"]["id"], task["id"])
+        self.assertEqual(first, second[1:])
+        self.assertEqual(second[-1]["statusUpdate"]["status"]["state"], "TASK_STATE_COMPLETED")
+
+    def test_cancel_ends_the_stream(self):
+        task = self.send("hang", {"returnImmediately": True})["result"]["task"]
+        stream = self.open_stream("SubscribeToTask", {"id": task["id"]})
+        self.rpc("CancelTask", {"id": task["id"]})
+        self.assertEqual(self.events(stream)[-1]["statusUpdate"]["status"]["state"],
+                         "TASK_STATE_CANCELED")
+
     def start_and_cancel(self, text):
         task = self.send(text, {"returnImmediately": True})["result"]["task"]
         for _ in range(100):
@@ -208,7 +259,10 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(code(self.rpc("GetTask", [])), -32602)
         self.assertEqual(code(self.rpc("Nope", {})), -32601)
         self.assertEqual(code(self.rpc("CancelTask", {"id": "nope"})), -32001)
-        self.assertEqual(code(self.rpc("SendStreamingMessage", {})), -32004)
+        self.assertEqual(code(self.rpc("SendStreamingMessage", {})), -32602)
+        self.assertEqual(code(self.rpc("SubscribeToTask", {"id": "nope"})), -32001)
+        self.assertEqual(code(self.rpc("SubscribeToTask", {"id": done["id"]})), -32004)
+        self.assertEqual(code(self.rpc("GetExtendedAgentCard", {})), -32004)
         self.assertEqual(code(self.rpc("ListTaskPushNotificationConfigs", {})), -32003)
         self.assertEqual(code(self.rpc("SendMessage", {})), -32602)
         self.assertEqual(code(self.send(" ")), -32602)

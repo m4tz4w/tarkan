@@ -10,6 +10,12 @@ POST /a2a         A2A 1.0 over JSON-RPC (send the header "A2A-Version: 1.0"):
                   A contextId from an earlier task continues its conversation.
     GetTask       the task's state, progress (status and history) and result
                   (artifacts).
+    SendStreamingMessage
+                  like SendMessage, but answers with a stream of Server-Sent
+                  Events: the task, then every change until its end.
+    SubscribeToTask
+                  the same stream for a task that already runs. A closed
+                  stream does not stop the task: subscribe again.
     CancelTask    stops claude and what it runs.
     ListTasks     all tasks, latest update first; filter by contextId, status.
 A contextId is also the claude session id, so claude --resume accepts it.
@@ -28,6 +34,7 @@ on the next request.
 import contextlib
 import json
 import os
+import queue
 import signal
 import subprocess
 import tempfile
@@ -48,6 +55,9 @@ A2A_VERSION = "1.0"
 HISTORY_LIMIT = 500
 # Seconds claude gets to end its own commands before it is killed.
 STOP_GRACE = 5
+# Seconds of silence before a stream sends a comment, so that proxies keep the
+# connection and a client that has gone away is noticed.
+KEEPALIVE = 15
 TASK_STATES = {f"TASK_STATE_{name}" for name in (
     "SUBMITTED", "WORKING", "COMPLETED", "FAILED", "CANCELED", "INPUT_REQUIRED", "REJECTED",
     "AUTH_REQUIRED")}
@@ -70,7 +80,7 @@ def agent_card(host: str) -> dict:
             {"url": f"http://{host}/a2a", "protocolBinding": "JSONRPC",
              "protocolVersion": A2A_VERSION},
         ],
-        "capabilities": {"streaming": False, "pushNotifications": False},
+        "capabilities": {"streaming": True, "pushNotifications": False},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
         "skills": [
@@ -141,6 +151,7 @@ class Task:
         self.id = str(uuid.uuid4())
         self.context_id = context_id
         self.artifacts = []
+        self.streams = []
         self.history = [self.message("ROLE_USER", prompt, message_id)]
         self.finished = threading.Event()
         self.canceled = False
@@ -163,17 +174,36 @@ class Task:
         self.status = {"state": state, "timestamp": now.replace("+00:00", "Z")}
         if text:
             self.status["message"] = self.message("ROLE_AGENT", text)
+        self.emit("statusUpdate", status=self.status)
+
+    def emit(self, kind: str, **fields) -> None:
+        for events in self.streams:
+            events.put({kind: {"taskId": self.id, "contextId": self.context_id, **fields}})
+
+    def subscribe(self, history_length: int | None = None) -> queue.Queue:
+        """The task as it is now, then its events, then None at the end."""
+        events = queue.Queue()
+        events.put({"task": self.to_json(history_length)})
+        if self.finished.is_set():
+            events.put(None)
+        else:
+            self.streams.append(events)
+        return events
 
     def finish(self, ok: bool, output: str) -> None:
         if ok:
-            self.artifacts.append({"artifactId": "result", "name": "result",
-                                   "parts": [{"text": output}]})
+            artifact = {"artifactId": "result", "name": "result", "parts": [{"text": output}]}
+            self.artifacts.append(artifact)
+            self.emit("artifactUpdate", artifact=artifact, lastChunk=True)
             self.set_status("TASK_STATE_COMPLETED")
         elif self.canceled:
             self.set_status("TASK_STATE_CANCELED")
         else:
             self.set_status("TASK_STATE_FAILED", output)
         self.finished.set()
+        for events in self.streams:
+            events.put(None)
+        self.streams.clear()
 
     def stop(self) -> None:
         """Ask claude to end; kill it if it does not."""
@@ -306,7 +336,8 @@ def message_text(message: dict) -> str:
     return text
 
 
-def send_message(params: dict) -> dict:
+def start_task(params: dict) -> tuple[Task, dict]:
+    """Check a SendMessageRequest and start its task; also returns its configuration."""
     message = params.get("message")
     configuration = params.get("configuration") or {}
     if not isinstance(message, dict) or not isinstance(configuration, dict):
@@ -316,7 +347,7 @@ def send_message(params: dict) -> dict:
     if message.get("role") != "ROLE_USER":
         raise invalid_params("message.role must be ROLE_USER")
     prompt = message_text(message)
-    length = history_length(configuration)
+    history_length(configuration)
     context_id = message.get("contextId")
     with LOCK:
         if message.get("taskId"):
@@ -336,10 +367,29 @@ def send_message(params: dict) -> dict:
         task = Task(context_id, message["messageId"], prompt)
         TASKS[task.id] = task
     threading.Thread(target=run_task, args=(task, prompt), daemon=True).start()
+    return task, configuration
+
+
+def send_message(params: dict) -> dict:
+    task, configuration = start_task(params)
     if not configuration.get("returnImmediately"):
         task.finished.wait()
     with LOCK:
-        return {"task": task.to_json(length)}
+        return {"task": task.to_json(history_length(configuration))}
+
+
+def stream_message(params: dict) -> queue.Queue:
+    task, configuration = start_task(params)
+    with LOCK:
+        return task.subscribe(history_length(configuration))
+
+
+def subscribe_to_task(params: dict) -> queue.Queue:
+    with LOCK:
+        task = find_task(params.get("id"))
+        if task.finished.is_set():
+            raise unsupported(f"Task is already over: {task.state}; use GetTask")
+        return task.subscribe()
 
 
 def get_task(params: dict) -> dict:
@@ -403,11 +453,12 @@ def parse_time(text: str) -> datetime:
 
 
 METHODS = {"SendMessage": send_message, "GetTask": get_task, "CancelTask": cancel_task,
-           "ListTasks": list_tasks}
+           "ListTasks": list_tasks, "SendStreamingMessage": stream_message,
+           "SubscribeToTask": subscribe_to_task}
 
 
 def call(request, version: str) -> dict:
-    """Answer one JSON-RPC request."""
+    """Answer one JSON-RPC request. The result of a streaming method is a queue of events."""
     request_id = request.get("id") if isinstance(request, dict) else None
     try:
         if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
@@ -421,7 +472,7 @@ def call(request, version: str) -> dict:
         if "PushNotificationConfig" in method:
             raise A2AError(-32003, "Push notifications are not supported",
                            "PUSH_NOTIFICATION_NOT_SUPPORTED")
-        if method in ("SendStreamingMessage", "SubscribeToTask", "GetExtendedAgentCard"):
+        if method == "GetExtendedAgentCard":
             raise unsupported(f"{method} is not supported")
         if method not in METHODS:
             raise A2AError(-32601, f"Method not found: {method}")
@@ -458,7 +509,30 @@ class Handler(BaseHTTPRequestHandler):
             answer = {"jsonrpc": "2.0", "id": None, "error": error}
         else:
             answer = call(request, version)
-        self.reply(200, json.dumps(answer) + "\n", "application/json")
+        if isinstance(answer.get("result"), queue.Queue):
+            self.stream(answer["id"], answer["result"])
+        else:
+            self.reply(200, json.dumps(answer) + "\n", "application/json")
+
+    def stream(self, request_id, events: queue.Queue):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        # No Content-Length: the end of the connection ends the stream.
+        self.send_header("Connection", "close")
+        self.end_headers()
+        # A client that leaves ends its stream, not the task.
+        with contextlib.suppress(ConnectionError):
+            while True:
+                try:
+                    event = events.get(timeout=KEEPALIVE)
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    continue
+                if event is None:
+                    return
+                data = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": event})
+                self.wfile.write(f"data: {data}\n\n".encode())
 
     def reply(self, status, body, content_type="text/plain; charset=utf-8"):
         data = body.encode()
