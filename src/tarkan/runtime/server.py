@@ -1,17 +1,21 @@
 """The agent server tarkan puts in every agent image, on port 8080.
 
 GET  /healthz     200 once the server runs: the wakeup probe.
-POST /            run claude on the body as prompt and wait for the answer.
-                  Fine for short questions: the router cuts requests at 5 min.
-POST /jobs        start claude in the background, answer {"id": ...} at once.
-                  ?session=<session_id> continues that claude conversation.
-GET  /jobs/<id>   {"id", "status": running|done|failed, "output", "progress",
-                  "session_id", "started", "finished"}. progress lists the
-                  steps so far, one line per tool call or message.
+GET  /.well-known/agent-card.json
+                  the A2A Agent Card: who this agent is and where to talk to it.
+POST /a2a         A2A 1.0 over JSON-RPC (send the header "A2A-Version: 1.0"):
+    SendMessage   starts a task: claude works on the text of the message.
+                  Waits for the end of the task; the router cuts requests at
+                  5 min, so long work needs configuration.returnImmediately.
+                  A contextId from an earlier task continues its conversation.
+    GetTask       the task's state, progress (status and history) and result
+                  (artifacts).
+A contextId is also the claude session id, so claude --resume accepts it.
 
 Settings, from the agent's env:
+  TARKAN_AGENT         the agent's name, set by tarkan build
   TARKAN_PLUGIN_DIRS   Claude Code plugin directories, separated by ':'
-  TARKAN_JOB_TIMEOUT   seconds before a job is stopped (default 3600)
+  TARKAN_TASK_TIMEOUT  seconds before a task is stopped (default 3600)
 /opt/tarkan/PROMPT.md, when the agent has one, is appended to the system prompt.
 /opt/tarkan/setup.sh, when the agent has one, runs once before the first claude
 call. Unlike the image build and the golden boot, it runs with the egress
@@ -21,10 +25,12 @@ on the next request.
 
 import json
 import os
+import signal
 import subprocess
+import tempfile
 import threading
-import time
 import uuid
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -34,21 +40,44 @@ SETUP_FILE = Path(os.environ.get("TARKAN_SETUP_FILE", "/opt/tarkan/setup.sh"))
 SETUP_TIMEOUT = 600
 SETUP_LOCK = threading.Lock()
 setup_done = False
-SYNC_TIMEOUT = 600
-JOBS = {}
-JOBS_LOCK = threading.Lock()
+A2A_VERSION = "1.0"
+# Progress messages kept in a task's history, after the user's own message.
+HISTORY_LIMIT = 500
+
+# Guards TASKS, SESSIONS and the fields of every task.
+LOCK = threading.Lock()
+TASKS = {}
+# contextId -> whether claude has started a session under that id.
+SESSIONS = {}
 
 
-PROGRESS_LINES = 500
+def agent_card(host: str) -> dict:
+    """The A2A Agent Card. host is the address the client reached us at: behind
+    the proxy or the router, the agent cannot know it by itself."""
+    return {
+        "name": os.environ.get("TARKAN_AGENT", "tarkan-agent"),
+        "description": "A coding agent: Claude Code working in a project's repository.",
+        "version": "1.0.0",
+        "supportedInterfaces": [
+            {"url": f"http://{host}/a2a", "protocolBinding": "JSONRPC",
+             "protocolVersion": A2A_VERSION},
+        ],
+        "capabilities": {"streaming": False, "pushNotifications": False},
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [
+            {"id": "code", "name": "Work on the code",
+             "description": "Changes, tests and explains the code of the project.",
+             "tags": ["coding"]},
+        ],
+    }
 
 
-def claude_command(prompt: str, stream: bool = False, session: str = "") -> list[str]:
-    command = ["claude", "-p", "--permission-mode", "bypassPermissions"]
-    if stream:
-        # One JSON event per line while claude works.
-        command += ["--output-format", "stream-json", "--verbose"]
-    if session:
-        command += ["--resume", session]
+def claude_command(prompt: str, session: str, resume: bool) -> list[str]:
+    command = ["claude", "-p", "--permission-mode", "bypassPermissions",
+               # One JSON event per line while claude works.
+               "--output-format", "stream-json", "--verbose",
+               "--resume" if resume else "--session-id", session]
     for directory in os.environ.get("TARKAN_PLUGIN_DIRS", "").split(":"):
         if directory.strip():
             command += ["--plugin-dir", directory.strip()]
@@ -75,18 +104,70 @@ def ensure_setup() -> tuple[bool, str]:
         return True, ""
 
 
-def run_claude(prompt: str, timeout: float) -> tuple[bool, str]:
-    ok, error = ensure_setup()
-    if not ok:
-        return False, error
-    try:
-        result = subprocess.run(claude_command(prompt), capture_output=True, text=True,
-                                timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return False, f"claude did not finish within {timeout:.0f}s\n"
-    if result.returncode == 0:
-        return True, result.stdout
-    return False, result.stderr or result.stdout
+class A2AError(Exception):
+    def __init__(self, code: int, message: str, reason: str = ""):
+        super().__init__(message)
+        self.code = code
+        self.reason = reason
+
+    def to_json(self) -> dict:
+        error = {"code": self.code, "message": str(self)}
+        if self.reason:
+            error["data"] = [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                              "reason": self.reason, "domain": "a2a-protocol.org"}]
+        return error
+
+
+def invalid_params(message: str) -> A2AError:
+    return A2AError(-32602, message)
+
+
+def unsupported(message: str) -> A2AError:
+    return A2AError(-32004, message, "UNSUPPORTED_OPERATION")
+
+
+class Task:
+    """One A2A task: one run of claude. Use its methods with LOCK held."""
+
+    def __init__(self, context_id: str, message_id: str, prompt: str):
+        self.id = str(uuid.uuid4())
+        self.context_id = context_id
+        self.artifacts = []
+        self.history = [self.message("ROLE_USER", prompt, message_id)]
+        self.finished = threading.Event()
+        self.set_status("TASK_STATE_SUBMITTED")
+
+    def message(self, role: str, text: str, message_id: str = "") -> dict:
+        return {"messageId": message_id or str(uuid.uuid4()), "role": role, "taskId": self.id,
+                "contextId": self.context_id, "parts": [{"text": text}]}
+
+    def set_status(self, state: str, text: str = "") -> None:
+        self.state = state
+        now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        previous = getattr(self, "status", {}).get("message")
+        if previous:
+            # The status holds only the latest message; older ones become history.
+            self.history.append(previous)
+            del self.history[1:-HISTORY_LIMIT]
+        self.status = {"state": state, "timestamp": now.replace("+00:00", "Z")}
+        if text:
+            self.status["message"] = self.message("ROLE_AGENT", text)
+
+    def finish(self, ok: bool, output: str) -> None:
+        if ok:
+            self.artifacts.append({"artifactId": "result", "name": "result",
+                                   "parts": [{"text": output}]})
+            self.set_status("TASK_STATE_COMPLETED")
+        else:
+            self.set_status("TASK_STATE_FAILED", output)
+        self.finished.set()
+
+    def to_json(self, history_length: int | None = None) -> dict:
+        data = {"id": self.id, "contextId": self.context_id, "status": self.status,
+                "artifacts": list(self.artifacts)}
+        if history_length != 0:
+            data["history"] = self.history[-(history_length or 0):]
+        return data
 
 
 def describe(event: dict) -> list[str]:
@@ -98,97 +179,199 @@ def describe(event: dict) -> list[str]:
                 args = part.get("input", {})
                 detail = (args.get("command") or args.get("file_path") or args.get("pattern")
                           or args.get("description") or args.get("prompt") or "")
-                lines.append(f"{part.get('name')}: {str(detail).splitlines()[0][:200] if detail else ''}")
+                lines.append(f"{part.get('name')}: {first_line(str(detail))}")
             elif part.get("type") == "text" and part.get("text", "").strip():
-                lines.append("says: " + part["text"].strip().splitlines()[0][:200])
+                lines.append(first_line(part["text"]))
     return lines
 
 
-def run_job(job_id: str, prompt: str, session: str, timeout: float) -> None:
-    def update(**fields):
-        with JOBS_LOCK:
-            JOBS[job_id].update(fields)
+def first_line(text: str) -> str:
+    return text.strip().partition("\n")[0][:200]
 
+
+def run_claude(task: Task, prompt: str, timeout: float) -> tuple[bool, str]:
+    """Run claude to its end, reporting progress on the task."""
     ok, error = ensure_setup()
     if not ok:
-        update(status="failed", output=error, finished=time.time())
-        return
-    process = subprocess.Popen(claude_command(prompt, stream=True, session=session),
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    timer = threading.Timer(timeout, process.kill)
-    timer.start()
+        return False, error
+    with LOCK:
+        task.set_status("TASK_STATE_WORKING")
+        resume = SESSIONS[task.context_id]
+    timed_out = threading.Event()
     result = None
-    for line in process.stdout:
+    # stderr goes to a file: a pipe nobody reads would block claude once full.
+    with tempfile.TemporaryFile("w+") as stderr:
+        process = subprocess.Popen(claude_command(prompt, task.context_id, resume),
+                                   stdout=subprocess.PIPE, stderr=stderr, text=True,
+                                   start_new_session=True)
+
+        def stop():
+            timed_out.set()
+            # The whole group: claude's own children keep stdout open too.
+            os.killpg(process.pid, signal.SIGKILL)
+
+        timer = threading.Timer(timeout, stop)
+        timer.start()
         try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if event.get("session_id"):
-            update(session_id=event["session_id"])
-        if event.get("type") == "result":
-            result = event
-        steps = describe(event)
-        if steps:
-            with JOBS_LOCK:
-                progress = JOBS[job_id]["progress"]
-                progress.extend(steps)
-                del progress[:-PROGRESS_LINES]
-    stderr = process.stderr.read()
-    process.wait()
-    timed_out = not timer.is_alive()
-    timer.cancel()
-    if timed_out:
-        update(status="failed", output=f"claude did not finish within {timeout:.0f}s\n",
-               finished=time.time())
-    elif result is not None and not result.get("is_error") and process.returncode == 0:
-        update(status="done", output=result.get("result", ""), finished=time.time())
-    else:
-        output = (result or {}).get("result") or stderr or f"claude exited with {process.returncode}\n"
-        update(status="failed", output=output, finished=time.time())
+            for line in process.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("type") == "result":
+                    result = event
+                with LOCK:
+                    if event.get("session_id"):
+                        SESSIONS[task.context_id] = True
+                    for step in describe(event):
+                        task.set_status("TASK_STATE_WORKING", step)
+            process.wait()
+        finally:
+            timer.cancel()
+            process.stdout.close()
+        stderr.seek(0)
+        errors = stderr.read()
+    if result is not None and not result.get("is_error") and process.returncode == 0:
+        return True, result.get("result", "")
+    if timed_out.is_set():
+        return False, f"claude did not finish within {timeout:.0f}s"
+    return False, (result or {}).get("result") or errors or f"claude exited with {process.returncode}"
 
 
-def start_job(prompt: str, session: str = "") -> str:
-    job_id = uuid.uuid4().hex[:12]
-    with JOBS_LOCK:
-        JOBS[job_id] = {"id": job_id, "status": "running", "output": "", "progress": [],
-                        "session_id": session or None, "started": time.time(), "finished": None}
+def run_task(task: Task, prompt: str) -> None:
+    try:
+        ok, output = run_claude(task, prompt, float(os.environ.get("TARKAN_TASK_TIMEOUT", "3600")))
+    except Exception as err:  # a task must never stay "working" for ever
+        ok, output = False, f"{type(err).__name__}: {err}"
+    with LOCK:
+        task.finish(ok, output)
 
-    def work():
-        run_job(job_id, prompt, session, float(os.environ.get("TARKAN_JOB_TIMEOUT", "3600")))
 
-    threading.Thread(target=work, daemon=True).start()
-    return job_id
+def find_task(task_id) -> Task:
+    """Call with LOCK held."""
+    if not isinstance(task_id, str) or task_id not in TASKS:
+        raise A2AError(-32001, "Task not found", "TASK_NOT_FOUND")
+    return TASKS[task_id]
+
+
+def history_length(params: dict) -> int | None:
+    value = params.get("historyLength")
+    if value is not None and (type(value) is not int or value < 0):
+        raise invalid_params("historyLength must be a number, 0 or more")
+    return value
+
+
+def message_text(message: dict) -> str:
+    parts = message.get("parts")
+    if not isinstance(parts, list) or not parts:
+        raise invalid_params("message.parts must have at least one part")
+    for part in parts:
+        if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+            raise A2AError(-32005, "Only text parts are supported", "CONTENT_TYPE_NOT_SUPPORTED")
+    text = "\n".join(part["text"] for part in parts)
+    if not text.strip():
+        raise invalid_params("the message has no text")
+    return text
+
+
+def send_message(params: dict) -> dict:
+    message = params.get("message")
+    configuration = params.get("configuration") or {}
+    if not isinstance(message, dict) or not isinstance(configuration, dict):
+        raise invalid_params("message and configuration must be objects")
+    if not isinstance(message.get("messageId"), str) or not message["messageId"]:
+        raise invalid_params("message.messageId is required")
+    if message.get("role") != "ROLE_USER":
+        raise invalid_params("message.role must be ROLE_USER")
+    prompt = message_text(message)
+    length = history_length(configuration)
+    context_id = message.get("contextId")
+    with LOCK:
+        if message.get("taskId"):
+            task = find_task(message["taskId"])
+            if context_id and context_id != task.context_id:
+                raise invalid_params("contextId is not the context of this task")
+            # claude -p takes one prompt, so a task takes one message.
+            raise unsupported("A task takes one message; send the next one with only its contextId")
+        if not context_id:
+            context_id = str(uuid.uuid4())
+            SESSIONS[context_id] = False
+        elif not isinstance(context_id, str) or context_id not in SESSIONS:
+            raise invalid_params("Unknown contextId; leave it out to start a new conversation")
+        elif any(t.context_id == context_id and not t.finished.is_set() for t in TASKS.values()):
+            # Two claude processes would write to one session.
+            raise unsupported("Another task is still running in this context")
+        task = Task(context_id, message["messageId"], prompt)
+        TASKS[task.id] = task
+    threading.Thread(target=run_task, args=(task, prompt), daemon=True).start()
+    if not configuration.get("returnImmediately"):
+        task.finished.wait()
+    with LOCK:
+        return {"task": task.to_json(length)}
+
+
+def get_task(params: dict) -> dict:
+    length = history_length(params)
+    with LOCK:
+        return find_task(params.get("id")).to_json(length)
+
+
+METHODS = {"SendMessage": send_message, "GetTask": get_task}
+
+
+def call(request, version: str) -> dict:
+    """Answer one JSON-RPC request."""
+    request_id = request.get("id") if isinstance(request, dict) else None
+    try:
+        if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+                or not isinstance(request.get("method"), str)):
+            raise A2AError(-32600, "Not a JSON-RPC 2.0 request")
+        if version != A2A_VERSION:
+            # No version means 0.3 in the specification.
+            raise A2AError(-32009, f"A2A version {version or '0.3'} is not supported; "
+                           f"send the header A2A-Version: {A2A_VERSION}", "VERSION_NOT_SUPPORTED")
+        method = request["method"]
+        if "PushNotificationConfig" in method:
+            raise A2AError(-32003, "Push notifications are not supported",
+                           "PUSH_NOTIFICATION_NOT_SUPPORTED")
+        if method in ("SendStreamingMessage", "SubscribeToTask", "GetExtendedAgentCard"):
+            raise unsupported(f"{method} is not supported")
+        if method not in METHODS:
+            raise A2AError(-32601, f"Method not found: {method}")
+        params = request.get("params", {})
+        if not isinstance(params, dict):
+            raise invalid_params("params must be an object")
+        return {"jsonrpc": "2.0", "id": request_id, "result": METHODS[method](params)}
+    except A2AError as err:
+        return {"jsonrpc": "2.0", "id": request_id, "error": err.to_json()}
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/healthz":
             self.reply(200, "ok")
-        elif self.path.startswith("/jobs/"):
-            with JOBS_LOCK:
-                job = dict(JOBS.get(self.path.removeprefix("/jobs/"), {}))
-            if job:
-                self.reply_json(200, job)
-            else:
-                self.reply(404, "no such job\n")
+        elif self.path == "/.well-known/agent-card.json":
+            card = agent_card(self.headers.get("Host", "localhost:8080"))
+            self.reply(200, json.dumps(card), "application/json")
         else:
             self.reply(404, "not found\n")
 
     def do_POST(self):
-        prompt = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
-        if not prompt.strip():
-            self.reply(400, "send the prompt as the request body\n")
-        elif self.path == "/jobs" or self.path.startswith("/jobs?"):
-            query = parse_qs(urlparse(self.path).query)
-            self.reply_json(202, {"id": start_job(prompt, query.get("session", [""])[0])})
-        elif self.path == "/":
-            ok, output = run_claude(prompt, SYNC_TIMEOUT)
-            self.reply(200 if ok else 500, output)
-        else:
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        url = urlparse(self.path)
+        if url.path != "/a2a":
             self.reply(404, "not found\n")
-
-    def reply_json(self, status, data):
-        self.reply(status, json.dumps(data) + "\n", "application/json")
+            return
+        version = (self.headers.get("A2A-Version")
+                   or parse_qs(url.query).get("A2A-Version", [""])[0])
+        try:
+            request = json.loads(body)
+        except ValueError:
+            error = A2AError(-32700, "Invalid JSON payload").to_json()
+            answer = {"jsonrpc": "2.0", "id": None, "error": error}
+        else:
+            answer = call(request, version)
+        self.reply(200, json.dumps(answer) + "\n", "application/json")
 
     def reply(self, status, body, content_type="text/plain; charset=utf-8"):
         data = body.encode()

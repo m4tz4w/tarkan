@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import json
 import subprocess
 import sys
 
@@ -14,6 +15,12 @@ from tarkan.init import init
 from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
 from tarkan.secrets import needs_user, parse_target, save, secret_data
 from tarkan.render import render_egress, render_template
+
+# The A2A request that tarkan run shows as an example.
+HELLO = {
+    "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+    "params": {"message": {"messageId": "m1", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}},
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -105,7 +112,7 @@ def run_run(args: argparse.Namespace) -> None:
     space, template = run_actor(paths.home(), args.agent, args.actor, args.template)
     print(f"Created {args.actor} from {template}, suspended until its first request. To talk to it:")
     print(f"  KUBECONFIG={paths.home()}/var/kubeconfig kubectl ate proxy actor {args.actor} 8000:8080 -a {space}")
-    print("  curl -s -X POST localhost:8000/ --data 'Hello'")
+    print("  curl -s localhost:8000/a2a -H 'A2A-Version: 1.0' --data '" + json.dumps(HELLO) + "'")
 
 
 def run_secret_set(args: argparse.Namespace) -> None:

@@ -12,18 +12,24 @@ from importlib.resources import as_file, files
 from pathlib import Path
 from unittest import mock
 
-FAKE_CLAUDE = """#!/bin/sh
-case "$*" in *slow*) sleep 1;; esac
-case "$*" in *fail*) echo boom >&2; exit 3;; esac
-case "$*" in *stream-json*)
-  echo '{"type":"system","subtype":"init","session_id":"s-1"}'
-  echo 'not json'
-  printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Looking at it"},{"type":"tool_use","name":"Bash","input":{"command":"pytest -q\\nmore"}}]}}'
-  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/app/x.py"}}]}}'
-  printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s-1","result":"%s"}\\n' "$*"
-  exit 0;;
-esac
-printf '%s\\n' "$@"
+# Prints its arguments, one per line, as the result.
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, sys, time
+def event(**fields): print(json.dumps(fields), flush=True)
+def says(*content): event(type="assistant", message={"content": list(content)})
+prompt = sys.argv[-1]
+if "fail" in prompt:
+    sys.exit("boom")
+event(type="system", subtype="init", session_id="s-1")
+print("not json", flush=True)
+says({"type": "text", "text": "Looking at it"},
+     {"type": "tool_use", "name": "Bash", "input": {"command": "pytest -q\\nmore"}})
+if "slow" in prompt:
+    time.sleep(1)
+if "hang" in prompt:
+    time.sleep(30)
+says({"type": "tool_use", "name": "Read", "input": {"file_path": "/app/x.py"}})
+event(type="result", is_error=False, session_id="s-1", result="\\n".join(sys.argv[1:]))
 """
 
 
@@ -47,7 +53,7 @@ class ServerTest(unittest.TestCase):
         self.setup = bin_dir / "setup.sh"
         self.setup_log = bin_dir / "setup.log"
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "TARKAN_PROMPT_FILE": str(self.prompt),
-               "TARKAN_SETUP_FILE": str(self.setup),
+               "TARKAN_SETUP_FILE": str(self.setup), "TARKAN_AGENT": "coder",
                "TARKAN_PLUGIN_DIRS": "/app/plugins/a: /app/plugins/b"}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
@@ -59,80 +65,136 @@ class ServerTest(unittest.TestCase):
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{httpd.server_address[1]}"
 
-    def request(self, path, body=None):
-        req = urllib.request.Request(self.url + path, data=body and body.encode())
+    def request(self, path, body=None, headers=None):
+        req = urllib.request.Request(self.url + path, data=body and body.encode(),
+                                     headers=headers or {})
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return resp.status, resp.read().decode()
         except urllib.error.HTTPError as err:
             return err.code, err.read().decode()
 
-    def test_sync_prompt_gets_plugins_and_prompt_file(self):
+    def rpc(self, method, params, version="1.0"):
+        body = json.dumps({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
+        status, answer = self.request("/a2a", body, {"A2A-Version": version})
+        answer = json.loads(answer)
+        self.assertEqual((status, answer["jsonrpc"], answer["id"]), (200, "2.0", 7))
+        return answer
+
+    def send(self, text, configuration=None, **fields):
+        message = {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": text}], **fields}
+        return self.rpc("SendMessage", {"message": message, "configuration": configuration or {}})
+
+    def run_task(self, text, **fields):
+        return self.send(text, **fields)["result"]["task"]
+
+    def output(self, task):
+        self.assertEqual(task["status"]["state"], "TASK_STATE_COMPLETED")
+        return task["artifacts"][0]["parts"][0]["text"]
+
+    def texts(self, task):
+        return [message["parts"][0]["text"] for message in task["history"]]
+
+    def test_send_message_waits_for_the_result(self):
         self.prompt.write_text("Use the Jira API.")
-        status, body = self.request("/", "-hello")
+        task = self.run_task("-hello")
+        output = self.output(task)
+        self.assertIn("--plugin-dir\n/app/plugins/a\n--plugin-dir\n/app/plugins/b", output)
+        self.assertIn("--append-system-prompt\nUse the Jira API.", output)
+        self.assertIn(f"--session-id\n{task['contextId']}\n", output)
+        self.assertEqual(output.splitlines()[-2:], ["--", "-hello"])
+        self.assertEqual(self.texts(task),
+                         ["-hello", "Looking at it", "Bash: pytest -q", "Read: /app/x.py"])
+        self.assertEqual([m["role"] for m in task["history"][:2]], ["ROLE_USER", "ROLE_AGENT"])
+
+    def test_return_immediately_and_get_task(self):
+        started = self.send("slow task", {"returnImmediately": True})["result"]["task"]
+        self.assertNotIn(started["status"]["state"], ("TASK_STATE_COMPLETED", "TASK_STATE_FAILED"))
+        busy = self.send("me too", contextId=started["contextId"])
+        self.assertEqual(busy["error"]["code"], -32004)
+        for _ in range(100):
+            task = self.rpc("GetTask", {"id": started["id"], "historyLength": 2})["result"]
+            if task["status"]["state"] == "TASK_STATE_COMPLETED":
+                break
+            time.sleep(0.05)
+        self.assertIn("slow task", self.output(task))
+        self.assertEqual(self.texts(task), ["Bash: pytest -q", "Read: /app/x.py"])
+        self.assertNotIn("history", self.rpc("GetTask", {"id": started["id"], "historyLength": 0})["result"])
+
+    def test_same_context_resumes_the_claude_session(self):
+        first = self.run_task("one")
+        second = self.run_task("two", contextId=first["contextId"])
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertIn(f"--resume\n{first['contextId']}\n", self.output(second))
+
+    def test_failed_claude_fails_the_task(self):
+        task = self.run_task("fail please")
+        self.assertEqual(task["status"]["state"], "TASK_STATE_FAILED")
+        self.assertEqual(task["status"]["message"]["parts"], [{"text": "boom\n"}])
+        self.assertEqual(task["artifacts"], [])
+        # No session was started, so there is nothing to resume.
+        retry = self.run_task("again", contextId=task["contextId"])
+        self.assertIn("--session-id", self.output(retry))
+
+    def test_a_task_is_stopped_after_the_timeout(self):
+        with mock.patch.dict(os.environ, {"TARKAN_TASK_TIMEOUT": "0.5"}):
+            task = self.run_task("hang")
+        self.assertEqual(task["status"]["state"], "TASK_STATE_FAILED")
+        self.assertIn("did not finish", task["status"]["message"]["parts"][0]["text"])
+
+    def test_errors(self):
+        done = self.run_task("one")
+
+        def code(answer):
+            return answer["error"]["code"]
+
+        self.assertEqual(code(self.rpc("GetTask", {"id": "nope"})), -32001)
+        self.assertEqual(code(self.rpc("GetTask", {"id": done["id"], "historyLength": -1})), -32602)
+        self.assertEqual(code(self.rpc("GetTask", {"id": done["id"]}, version="")), -32009)
+        self.assertEqual(code(self.rpc("GetTask", [])), -32602)
+        self.assertEqual(code(self.rpc("Nope", {})), -32601)
+        self.assertEqual(code(self.rpc("SendStreamingMessage", {})), -32004)
+        self.assertEqual(code(self.rpc("ListTaskPushNotificationConfigs", {})), -32003)
+        self.assertEqual(code(self.rpc("SendMessage", {})), -32602)
+        self.assertEqual(code(self.send(" ")), -32602)
+        self.assertEqual(code(self.send("x", parts=[{"url": "http://x"}])), -32005)
+        self.assertEqual(code(self.send("x", contextId="nope")), -32602)
+        self.assertEqual(code(self.send("x", taskId="nope")), -32001)
+        self.assertEqual(code(self.send("x", taskId=done["id"])), -32004)
+        self.assertEqual(code(self.send("x", taskId=done["id"], contextId="other")), -32602)
+        self.assertEqual(code(json.loads(self.request("/a2a", "{")[1])), -32700)
+        self.assertEqual(code(json.loads(self.request("/a2a", "[]")[1])), -32600)
+
+    def test_agent_card_points_at_the_address_the_client_used(self):
+        status, body = self.request("/.well-known/agent-card.json")
         self.assertEqual(status, 200)
-        args = body.splitlines()
-        self.assertEqual(args[:3], ["-p", "--permission-mode", "bypassPermissions"])
-        self.assertIn("--plugin-dir\n/app/plugins/a\n--plugin-dir\n/app/plugins/b", body)
-        self.assertIn("--append-system-prompt\nUse the Jira API.", body)
-        self.assertEqual(args[-2:], ["--", "-hello"])
-
-    def test_job_runs_in_background(self):
-        status, body = self.request("/jobs", "slow task")
-        self.assertEqual(status, 202)
-        job_id = json.loads(body)["id"]
-        self.assertEqual(json.loads(self.request(f"/jobs/{job_id}")[1])["status"], "running")
-        for _ in range(50):
-            job = json.loads(self.request(f"/jobs/{job_id}")[1])
-            if job["status"] != "running":
-                break
-            time.sleep(0.1)
-        self.assertEqual(job["status"], "done")
-        self.assertIn("slow task", job["output"])
-        self.assertIsNotNone(job["finished"])
-        self.assertEqual(job["progress"], ["says: Looking at it", "Bash: pytest -q", "Read: /app/x.py"])
-        self.assertEqual(job["session_id"], "s-1")
-
-    def test_job_can_continue_a_session(self):
-        job_id = json.loads(self.request("/jobs?session=s-0", "next step")[1])["id"]
-        for _ in range(50):
-            job = json.loads(self.request(f"/jobs/{job_id}")[1])
-            if job["status"] != "running":
-                break
-            time.sleep(0.1)
-        self.assertIn("--resume s-0", job["output"])
-
-    def test_failed_job_keeps_the_error(self):
-        job_id = json.loads(self.request("/jobs", "fail please")[1])["id"]
-        for _ in range(50):
-            job = json.loads(self.request(f"/jobs/{job_id}")[1])
-            if job["status"] != "running":
-                break
-            time.sleep(0.1)
-        self.assertEqual((job["status"], job["output"]), ("failed", "boom\n"))
-        self.assertEqual(job["progress"], [])
+        card = json.loads(body)
+        self.assertEqual(card["name"], "coder")
+        self.assertEqual(card["supportedInterfaces"], [
+            {"url": f"{self.url}/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}])
 
     def test_setup_runs_once_before_claude(self):
         self.setup.write_text(f"echo ran >> {self.setup_log}\n")
         self.assertEqual(self.request("/healthz"), (200, "ok"))
         self.assertFalse(self.setup_log.exists())  # not at golden time
-        self.assertEqual(self.request("/", "one")[0], 200)
-        self.assertEqual(self.request("/", "two")[0], 200)
+        self.output(self.run_task("one"))
+        self.output(self.run_task("two"))
         self.assertEqual(self.setup_log.read_text(), "ran\n")
 
     def test_failed_setup_is_reported_and_retried(self):
         self.setup.write_text(f"echo try >> {self.setup_log}; echo no login >&2; exit 2\n")
-        status, body = self.request("/", "hi")
-        self.assertEqual(status, 500)
-        self.assertIn("setup.sh failed with exit code 2", body)
-        self.assertIn("no login", body)
+        task = self.run_task("hi")
+        self.assertEqual(task["status"]["state"], "TASK_STATE_FAILED")
+        error = task["status"]["message"]["parts"][0]["text"]
+        self.assertIn("setup.sh failed with exit code 2", error)
+        self.assertIn("no login", error)
         self.setup.write_text(f"echo ok >> {self.setup_log}\n")
-        self.assertEqual(self.request("/", "hi")[0], 200)
+        self.output(self.run_task("hi"))
         self.assertEqual(self.setup_log.read_text(), "try\nok\n")
 
-    def test_bad_requests(self):
-        self.assertEqual(self.request("/jobs/nope")[0], 404)
-        self.assertEqual(self.request("/", " ")[0], 400)
+    def test_unknown_paths(self):
+        self.assertEqual(self.request("/nope")[0], 404)
+        self.assertEqual(self.request("/", "hi")[0], 404)
         self.assertEqual(self.request("/healthz"), (200, "ok"))
 
 

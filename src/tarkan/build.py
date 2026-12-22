@@ -63,7 +63,7 @@ def build(home: Path, name: str) -> str:
         for name in extras:
             shutil.copy(agent_dir / name, Path(context, name))
         Path(context, "Dockerfile").write_text(
-            agent_dockerfile(project_image, runtime_image, user, needs_git, extras))
+            agent_dockerfile(name, project_image, runtime_image, user, needs_git, extras))
         run(["docker", "build", "-t", f"{repository}:latest", context])
     check_image(f"{repository}:latest", needs_git)
     pushed = run(["docker", "push", f"{repository}:latest"], capture=True)
@@ -87,8 +87,8 @@ def build(home: Path, name: str) -> str:
 AGENT_FILES = ("PROMPT.md", "setup.sh")
 
 
-def agent_dockerfile(project_image: str, runtime_image: str, user: str, needs_git: bool,
-                     extras: tuple | list = ()) -> str:
+def agent_dockerfile(agent: str, project_image: str, runtime_image: str, user: str,
+                     needs_git: bool, extras: tuple | list = ()) -> str:
     """The runtime layered over the user's image, which keeps its user and workdir."""
     lines = [f"FROM {project_image}", "USER root"]
     if needs_git:
@@ -102,6 +102,8 @@ def agent_dockerfile(project_image: str, runtime_image: str, user: str, needs_gi
         f"COPY --from={runtime_image} /opt/tarkan /opt/tarkan",
         *(f"COPY --chmod=0755 {name} /opt/tarkan/{name}" for name in extras),
         "ENV PATH=/opt/tarkan/bin:$PATH",
+        # The name on the Agent Card.
+        f"ENV TARKAN_AGENT={agent}",
         f"USER {user or 'root'}",
         # Replaces the project's own ENTRYPOINT and CMD.
         'ENTRYPOINT ["python3", "-u", "/opt/tarkan/server.py"]',

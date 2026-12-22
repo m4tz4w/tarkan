@@ -42,24 +42,25 @@ class BuildTest(unittest.TestCase):
             build(self.home, "coder")
 
     def test_agent_dockerfile_keeps_the_project_user(self):
-        text = agent_dockerfile("reg/coder-project:latest", "reg/tarkan-runtime:latest", "app", False)
+        text = agent_dockerfile("coder", "reg/coder-project:latest", "reg/tarkan-runtime:latest", "app", False)
         self.assertEqual(text.splitlines(), [
             "FROM reg/coder-project:latest",
             "USER root",
             "COPY --from=reg/tarkan-runtime:latest /opt/tarkan /opt/tarkan",
             "ENV PATH=/opt/tarkan/bin:$PATH",
+            "ENV TARKAN_AGENT=coder",
             "USER app",
             'ENTRYPOINT ["python3", "-u", "/opt/tarkan/server.py"]',
         ])
 
     def test_agent_files_are_copied_into_the_runtime(self):
-        text = agent_dockerfile("p", "r", "a", False, ["PROMPT.md", "setup.sh"])
+        text = agent_dockerfile("coder", "p", "r", "a", False, ["PROMPT.md", "setup.sh"])
         self.assertIn("COPY --chmod=0755 PROMPT.md /opt/tarkan/PROMPT.md", text)
         self.assertIn("COPY --chmod=0755 setup.sh /opt/tarkan/setup.sh", text)
-        self.assertNotIn("setup.sh", agent_dockerfile("p", "r", "a", False))
+        self.assertNotIn("setup.sh", agent_dockerfile("coder", "p", "r", "a", False))
 
     def test_github_brings_git_and_root_is_the_default_user(self):
-        text = agent_dockerfile("p", "r", "", True)
+        text = agent_dockerfile("coder", "p", "r", "", True)
         self.assertIn("command -v git", text)
         self.assertIn("USER root\nENTRYPOINT", text)
 
