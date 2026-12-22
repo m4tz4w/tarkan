@@ -13,8 +13,12 @@ import (
 
 const usage = `usage: dispatcher [-kubeconfig FILE] COMMAND
 
-  actors [-atespace NAME]                          list the actors
-  send [-context ID] <atespace>/<actor> <prompt>   run a task and watch it
+  run [-template NAME] [-new] [-keep] <agent> <actor> [prompt]
+        create the actor if needed, run the task, then suspend the actor
+  send [-context ID] <atespace>/<actor> <prompt>
+        run a task in an actor and watch it
+  suspend <atespace>/<actor>
+  actors [-atespace NAME]
 `
 
 func main() {
@@ -38,6 +42,10 @@ func main() {
 	switch args[0] {
 	case "actors":
 		err = runActors(ctx, *kubeconfig, args[1:])
+	case "run":
+		err = runRun(ctx, *kubeconfig, args[1:])
+	case "suspend":
+		err = runSuspend(ctx, *kubeconfig, args[1:])
 	case "send":
 		err = runSend(ctx, *kubeconfig, args[1:])
 	default:

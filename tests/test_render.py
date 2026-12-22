@@ -1,7 +1,13 @@
+import contextlib
+import io
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from tarkan.cli import main
 from tarkan.config import ConfigError, load_agent
 from tarkan.render import merge, render_egress, render_template
 
@@ -37,6 +43,15 @@ class RenderTest(unittest.TestCase):
             render_egress(agent)
         for part in parts:
             self.assertIn(part, str(caught.exception))
+
+    def test_json_is_what_the_dispatcher_reads(self):
+        agent = self.agent("space: work\naccess: [claude]\n")
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, {"TARKAN_HOME": str(self.home)}):
+            with contextlib.redirect_stdout(output):
+                self.assertFalse(main(["render", "coder", "--json"]))
+        self.assertEqual(json.loads(output.getvalue()),
+                         {"space": "work", "egress": render_egress(agent)})
 
     def test_full_coder(self):
         # The hand-written template this replaces, which ran on a real cluster.

@@ -29,20 +29,24 @@ func runSend(ctx context.Context, kubeconfig string, args []string) error {
 	flags := flag.NewFlagSet("send", flag.ExitOnError)
 	contextID := flags.String("context", "", "continue the conversation with this context id")
 	flags.Parse(args)
-	atespace, name, ok := strings.Cut(flags.Arg(0), "/")
-	if flags.NArg() != 2 || !ok || atespace == "" || name == "" {
+	actor, ok := parseActor(flags.Arg(0))
+	if flags.NArg() != 2 || !ok {
 		return errors.New("usage: dispatcher send [-context ID] <atespace>/<actor> <prompt>")
 	}
 
-	client, err := connectAgent(ctx, kubeconfig, resources.ActorRef{Atespace: atespace, Name: name})
+	client, err := connectAgent(ctx, kubeconfig, actor)
 	if err != nil {
 		return err
 	}
 	defer client.Destroy()
 
-	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(flags.Arg(1)))
-	message.ContextID = *contextID
-	return watch(ctx, client, message)
+	_, err = watch(ctx, client, flags.Arg(1), *contextID)
+	return err
+}
+
+func parseActor(text string) (resources.ActorRef, bool) {
+	atespace, name, ok := strings.Cut(text, "/")
+	return resources.ActorRef{Atespace: atespace, Name: name}, ok && atespace != "" && name != ""
 }
 
 // connectAgent reads the agent's card and returns an A2A client for it.
@@ -87,17 +91,21 @@ func dialActor(ctx context.Context, router *ateclient.RouterDialer, actor resour
 	}
 }
 
-// watch sends the message and prints the events of its task until the end.
-func watch(ctx context.Context, client *a2aclient.Client, message *a2a.Message) error {
+// watch sends the prompt and prints the events of its task until the end. The
+// state it returns is terminal only if the task is really over; the error also
+// reports a task that did not complete.
+func watch(ctx context.Context, client *a2aclient.Client, prompt, contextID string) (a2a.TaskState, error) {
+	message := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(prompt))
+	message.ContextID = contextID
 	var taskID a2a.TaskID
 	var state a2a.TaskState
 	request := &a2a.SendMessageRequest{Message: message}
 	for event, err := range client.SendStreamingMessage(ctx, request) {
 		if err != nil {
 			if taskID != "" {
-				return fmt.Errorf("lost the stream, task %s goes on in the agent: %w", taskID, err)
+				return state, fmt.Errorf("lost the stream, task %s goes on in the agent: %w", taskID, err)
 			}
-			return fmt.Errorf("send the message: %w", err)
+			return state, fmt.Errorf("send the message: %w", err)
 		}
 		switch event := event.(type) {
 		case *a2a.Task:
@@ -112,11 +120,11 @@ func watch(ctx context.Context, client *a2aclient.Client, message *a2a.Message) 
 	}
 	switch {
 	case !state.Terminal():
-		return fmt.Errorf("the stream ended early, task %s goes on in the agent", taskID)
+		return state, fmt.Errorf("the stream ended early, task %s goes on in the agent", taskID)
 	case state != a2a.TaskStateCompleted:
-		return fmt.Errorf("task %s ended as %s", taskID, shortState(state))
+		return state, fmt.Errorf("task %s ended as %s", taskID, shortState(state))
 	}
-	return nil
+	return state, nil
 }
 
 func printStatus(status a2a.TaskStatus) {

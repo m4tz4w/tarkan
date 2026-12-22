@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
 
     command = commands.add_parser("render", help="show the Substrate manifests of an agent")
     command.add_argument("agent", help="directory name in ~/.tarkan/agents")
+    command.add_argument("--json", action="store_true",
+                         help="only what the dispatcher needs to start an actor: space and egress")
     command.set_defaults(run=run_render)
 
     command = commands.add_parser("apply", help="make the cluster match ~/.tarkan: worker pool and spaces")
@@ -79,6 +81,9 @@ def run_init(args: argparse.Namespace) -> None:
 
 def run_render(args: argparse.Namespace) -> None:
     agent = load_agent(paths.home(), args.agent)
+    if args.json:
+        print(json.dumps({"space": agent.space, "egress": render_egress(agent)}))
+        return
     # The real name and digest exist only after a build.
     template = render_template(agent, f"{agent.name}-STAMP", f"{agent.name}@sha256:DIGEST")
     egress = render_egress(agent)
