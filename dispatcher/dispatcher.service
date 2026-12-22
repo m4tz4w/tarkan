@@ -1,0 +1,26 @@
+# systemd user service of "dispatcher serve". To install it:
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp ~/tarkan/dispatcher/dispatcher.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dispatcher
+#   sudo loginctl enable-linger "$USER"    # run without a login, from boot
+#
+# A restart forgets all tasks: "systemctl --user restart dispatcher" only when
+# nothing is running.
+[Unit]
+Description=tarkan dispatcher
+# After a boot Tailscale may need a while; never give up.
+StartLimitIntervalSec=0
+
+[Service]
+# The dispatcher calls the tarkan CLI.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# $$ is systemd's way to write one $.
+ExecStart=/bin/sh -c 'exec dispatcher serve -listen "$$(tailscale ip -4):8090"'
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

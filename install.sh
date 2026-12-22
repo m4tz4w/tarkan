@@ -169,6 +169,17 @@ install_cli() {
   TARKAN_HOME=$TARKAN_HOME "$BIN/tarkan" init
 }
 
+install_dispatcher() {
+  step "dispatcher"
+  # Its go.mod finds substrate at ../../.tarkan/var/substrate.
+  if [[ ! $SOURCE/../.tarkan/var/substrate -ef $SUBSTRATE ]]; then
+    warn "skipped: the tarkan clone must be in the same directory as .tarkan"
+    return
+  fi
+  go -C "$SOURCE/dispatcher" build -o "$BIN/dispatcher" .
+  ok "$BIN/dispatcher"
+}
+
 RECREATE=0
 case ${1:-} in
   "") ;;
@@ -186,6 +197,7 @@ install_substrate
 build_worker_image
 install_tools
 install_cli
+install_dispatcher
 
 step "Done"
 echo "  To use this cluster in your shell:"
