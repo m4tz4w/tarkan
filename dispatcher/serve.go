@@ -200,7 +200,10 @@ func (s *server) Execute(ctx context.Context, execCtx *a2asrv.ExecutorContext) i
 						if event.Status.State.Terminal() {
 							final = &event.Status
 						} else if event.Status.Message != nil {
-							status(a2a.TaskStateWorking, text(event.Status.Message.Parts))
+							step := text(event.Status.Message.Parts)
+							// If the VM dies, the log still tells what it did last.
+							log.Printf("task %s: %s: %s", task.ID, o.actor, step)
+							status(a2a.TaskStateWorking, step)
 						}
 					case *a2a.TaskArtifactUpdateEvent:
 						if len(event.Artifact.Parts) > 0 {
