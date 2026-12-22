@@ -9,18 +9,12 @@ import sys
 import yaml
 
 from tarkan import paths
-from tarkan.build import build, run_actor
+from tarkan.build import build
 from tarkan.config import ConfigError, load_agent
 from tarkan.init import init
 from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
 from tarkan.secrets import needs_user, parse_target, save, secret_data
 from tarkan.render import render_egress, render_template
-
-# The A2A request that tarkan run shows as an example.
-HELLO = {
-    "jsonrpc": "2.0", "id": 1, "method": "SendMessage",
-    "params": {"message": {"messageId": "m1", "role": "ROLE_USER", "parts": [{"text": "Hello"}]}},
-}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,12 +39,6 @@ def main(argv: list[str] | None = None) -> int:
     command = commands.add_parser("build", help="build the image, a new template and its golden")
     command.add_argument("agent", help="directory name in ~/.tarkan/agents")
     command.set_defaults(run=run_build)
-
-    command = commands.add_parser("run", help="start an actor from the agent's latest build")
-    command.add_argument("agent", help="directory name in ~/.tarkan/agents")
-    command.add_argument("actor", help="name of the new actor, e.g. coder-1")
-    command.add_argument("--template", default="", help="use this template instead of the newest")
-    command.set_defaults(run=run_run)
 
     command = commands.add_parser("secret", help="manage the secrets agents use")
     secret_commands = command.add_subparsers(required=True, metavar="SUBCOMMAND")
@@ -89,7 +77,7 @@ def run_render(args: argparse.Namespace) -> None:
     egress = render_egress(agent)
     print("# template.yaml: the name and app image are filled in by tarkan build")
     print(to_yaml(template), end="")
-    print("---\n# egress.yaml: attached to every actor by tarkan run")
+    print("---\n# egress.yaml: attached to every actor by the dispatcher")
     print(to_yaml(egress), end="")
 
 
@@ -109,15 +97,8 @@ def run_apply(args: argparse.Namespace) -> None:
 def run_build(args: argparse.Namespace) -> None:
     print(f"tarkan home: {paths.home()}")
     template = build(paths.home(), args.agent)
-    print(f"Built {template}. To start an actor from it:")
-    print(f"  tarkan run {args.agent} <actor-name>")
-
-
-def run_run(args: argparse.Namespace) -> None:
-    space, template = run_actor(paths.home(), args.agent, args.actor, args.template)
-    print(f"Created {args.actor} from {template}, suspended until its first request. To talk to it:")
-    print(f"  KUBECONFIG={paths.home()}/var/kubeconfig kubectl ate proxy actor {args.actor} 8000:8080 -a {space}")
-    print("  curl -s localhost:8000/a2a -H 'A2A-Version: 1.0' --data '" + json.dumps(HELLO) + "'")
+    print(f"Built {template}. To give a new actor its first task:")
+    print(f"  dispatcher run {args.agent} <actor-name> <prompt>")
 
 
 def run_secret_set(args: argparse.Namespace) -> None:

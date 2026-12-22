@@ -95,9 +95,7 @@ func loadAgent(ctx context.Context, agent string) (agentConfig, *ateapi.EgressPo
 // ensureActor creates the actor unless it exists. An existing actor keeps its
 // template: a newer build does not change it.
 func ensureActor(ctx context.Context, client ateapi.ControlClient, agent string, actor resources.ActorRef, template string) error {
-	// tarkan build names templates <agent>-YYYYmmdd-HHMMSS.
-	ofAgent := regexp.MustCompile("^" + regexp.QuoteMeta(agent) + `-\d{8}-\d{4,6}$`)
-
+	ofAgent := templatesOf(agent)
 	existing, err := client.GetActor(ctx, &ateapi.GetActorRequest{Actor: actor.ToObjectRef()})
 	if err == nil {
 		used := existing.GetActorTemplate().GetName()
@@ -132,6 +130,12 @@ func ensureActor(ctx context.Context, client ateapi.ControlClient, agent string,
 	}
 	fmt.Printf("actor    %s (new, template %s)\n", actor, template)
 	return nil
+}
+
+// templatesOf matches the names that tarkan build gives to an agent's templates:
+// <agent>-YYYYmmdd-HHMMSS.
+func templatesOf(agent string) *regexp.Regexp {
+	return regexp.MustCompile("^" + regexp.QuoteMeta(agent) + `-\d{8}-\d{4,6}$`)
 }
 
 // newestTemplate returns "" if no matching template has a golden snapshot.
