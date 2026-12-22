@@ -2,7 +2,10 @@ module go.ate.dev/substrate/tarkan/dispatcher
 
 go 1.27.0
 
-require go.ate.dev/substrate v0.0.0
+require (
+	github.com/a2aproject/a2a-go/v2 v2.9.0
+	go.ate.dev/substrate v0.0.0
+)
 
 require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
