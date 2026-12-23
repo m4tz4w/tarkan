@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from tarkan import constants
 from tarkan.commands.render.actor_template import render_template
 from tarkan.config import Agent, ConfigError
 from tarkan.kubectl import kubectl_ate
@@ -16,18 +17,18 @@ GOLDEN_POLL_SECONDS = 5
 GOLDEN_EXTRA_SECONDS = 600
 
 
-def create_template(home: Path, agent: Agent, name: str, image: str) -> None:
+def create_template(agent: Agent, name: str, image: str) -> None:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory, "template.yaml")
         path.write_text(yaml.safe_dump(render_template(agent, name, image), sort_keys=False))
-        kubectl_ate(home, "create", "actor-template", "-f", str(path))
+        kubectl_ate(constants.HOME, "create", "actor-template", "-f", str(path))
 
 
-def wait_for_golden(home: Path, agent: Agent, template_name: str) -> None:
+def wait_for_golden(agent: Agent, template_name: str) -> None:
     deadline = time.monotonic() + agent.warmup_timeout + GOLDEN_EXTRA_SECONDS
     started = time.monotonic()
     while time.monotonic() < deadline:
-        listed = kubectl_ate(home, "get", "actor-templates", "-a", agent.space, "-o", "json")
+        listed = kubectl_ate(constants.HOME, "get", "actor-templates", "-a", agent.space, "-o", "json")
         tag, error = golden_status(listed, template_name)
         if error:
             raise ConfigError(f"golden snapshot of {template_name} failed: {error}")

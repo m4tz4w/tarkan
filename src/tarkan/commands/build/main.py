@@ -2,7 +2,6 @@
 
 import argparse
 from datetime import datetime
-from pathlib import Path
 
 from tarkan import constants
 from tarkan.commands.build.image import build_agent, build_project, push
@@ -18,19 +17,19 @@ def add_parser(commands) -> None:
 
 def run(args: argparse.Namespace) -> None:
     print(f"tarkan home: {constants.HOME}")
-    template = build(constants.HOME, args.agent)
+    template = build(args.agent)
     print(f"Built {template}. To give a new actor its first task:")
     print(f"  dispatcher run {args.agent} <actor-name> <prompt>")
 
 
-def build(home: Path, name: str) -> str:
+def build(name: str) -> str:
     """Build the image, create a new template and wait for its golden snapshot."""
-    agent = load_agent(home, name)
-    agent_dir = home / "agents" / name
+    agent = load_agent(constants.HOME, name)
+    agent_dir = constants.HOME / "agents" / name
     if not (agent_dir / "Dockerfile").is_file():
         raise ConfigError(f"{name}: {agent_dir / 'Dockerfile'} is missing; every agent needs one")
 
-    repository = f"{registry(home)}/{name}"
+    repository = f"{registry()}/{name}"
     project_image = f"{repository}-project:latest"
     # Templates are immutable, so every build gets a new name.
     template_name = f"{name}-{datetime.now():%Y%m%d-%H%M%S}"
@@ -44,14 +43,15 @@ def build(home: Path, name: str) -> str:
     print(f"  {image}")
 
     print(f"==> template {template_name}", flush=True)
-    create_template(home, agent, template_name, image)
+    create_template(agent, template_name, image)
 
     print("==> golden snapshot", flush=True)
-    wait_for_golden(home, agent, template_name)
+    wait_for_golden(agent, template_name)
 
     return template_name
 
 
-def registry(home: Path) -> str:
-    config = read_yaml(home / "config.yaml") if (home / "config.yaml").is_file() else {}
+def registry() -> str:
+    path = constants.HOME / "config.yaml"
+    config = read_yaml(path) if path.is_file() else {}
     return str(config.get("registry", "localhost:5001"))
