@@ -2,20 +2,19 @@
 
 import argparse
 import getpass
-import json
 import subprocess
 import sys
 from pathlib import Path
 
 import yaml
 
-from tarkan import client, paths
+from tarkan import client, constants
 from tarkan.build import build
 from tarkan.commands.init import main as init
-from tarkan.config import ConfigError, load_agent
+from tarkan.commands.render import main as render
+from tarkan.config import ConfigError
 from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
 from tarkan.secrets import needs_user, parse_target, save, secret_data
-from tarkan.render import render_egress, render_template
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,12 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
 
     init.add_parser(commands)
-
-    command = commands.add_parser("render", help="show the Substrate manifests of an agent")
-    command.add_argument("agent", help="directory name in ~/.tarkan/agents")
-    command.add_argument("--json", action="store_true",
-                         help="only what the dispatcher needs to start an actor: space and egress")
-    command.set_defaults(run=run_render)
+    render.add_parser(commands)
 
     command = commands.add_parser("apply", help="make the cluster match ~/.tarkan: worker pool and spaces")
     command.add_argument("--dry-run", action="store_true", help="only print what would be applied")
@@ -83,22 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def run_render(args: argparse.Namespace) -> None:
-    agent = load_agent(paths.home(), args.agent)
-    if args.json:
-        print(json.dumps({"space": agent.space, "egress": render_egress(agent)}))
-        return
-    # The real name and digest exist only after a build.
-    template = render_template(agent, f"{agent.name}-STAMP", f"{agent.name}@sha256:DIGEST")
-    egress = render_egress(agent)
-    print("# template.yaml: the name and app image are filled in by tarkan build")
-    print(to_yaml(template), end="")
-    print("---\n# egress.yaml: attached to every actor by the dispatcher")
-    print(to_yaml(egress), end="")
-
-
 def run_apply(args: argparse.Namespace) -> None:
-    home = paths.home()
+    home = constants.HOME
     spaces = load_spaces(home)
     manifests = render_platform(load_workers(home), worker_image(home), spaces)
     if args.dry_run:
@@ -111,8 +91,8 @@ def run_apply(args: argparse.Namespace) -> None:
 
 
 def run_build(args: argparse.Namespace) -> None:
-    print(f"tarkan home: {paths.home()}")
-    template = build(paths.home(), args.agent)
+    print(f"tarkan home: {constants.HOME}")
+    template = build(constants.HOME, args.agent)
     print(f"Built {template}. To give a new actor its first task:")
     print(f"  dispatcher run {args.agent} <actor-name> <prompt>")
 
@@ -123,7 +103,7 @@ def run_secret_set(args: argparse.Namespace) -> None:
     # Not echoed, and never passed on a command line or written to a file.
     token = getpass.getpass(f"{name} {args.key} (hidden): ")
     data = secret_data(name, args.key, token, user)
-    save(paths.home(), space, name, data)
+    save(constants.HOME, space, name, data)
     print(f"saved {', '.join(data)} in {name}, space {space}")
 
 
@@ -152,7 +132,3 @@ def run_cancel(args: argparse.Namespace) -> None:
 
 def run_check(args: argparse.Namespace) -> None:
     print(f"ok: {client.check()} at {client.address()}")
-
-
-def to_yaml(data: dict) -> str:
-    return yaml.safe_dump(data, sort_keys=False, width=120)

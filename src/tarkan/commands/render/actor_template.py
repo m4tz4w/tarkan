@@ -1,4 +1,4 @@
-"""Turning an agent and its blocks into Substrate manifests."""
+"""The ActorTemplate: what an agent's actors are made of."""
 
 from tarkan.config import Agent, ConfigError
 
@@ -14,7 +14,53 @@ TRUST_ENV = {
 
 
 def render_template(agent: Agent, name: str, image: str) -> dict:
-    """The ActorTemplate. name must be new on every build: templates are immutable."""
+    """The ActorTemplate. name must be new on every build: templates are immutable.
+
+    Every field: https://ate.dev/docs/reference/api-guide/#2-actortemplate-the-workload-blueprint
+
+    An agent with `space: private`, `access: [claude]` and `services: [redis]` gives
+    (shortened where marked with ...):
+
+        metadata:
+          atespace: private
+          name: coder-20261223-113000
+        workerSelector:                 # run on the workers of tarkan's pool
+          matchLabels:
+            workload: tarkan
+        containers:
+        - name: redis                   # one container per service
+          image: docker.io/library/redis@sha256:...
+          command: [redis-server, ...]
+        - name: app                     # the agent itself, always last
+          image: localhost:5001/coder@sha256:...
+          env:
+          - name: SSL_CERT_FILE         # trust the egress gateway, see TRUST_ENV
+            value: /run/ate/egress-trust-bundle/trust-bundle.pem
+          - name: CLAUDE_CODE_OAUTH_TOKEN
+            value: sk-ant-oat01-placeholder    # the gateway puts in the real token
+          - ...
+          wakeupProbe:                  # ready when the agent server answers
+            httpGet:
+              path: /healthz
+              port: 8080
+            timeoutSeconds: 300         # warmup_timeout
+          volumeMounts:
+          - name: system-info
+            mountPath: /run/ate/egress-trust-bundle
+        volumes:
+        - name: system-info             # the CA certificates that SSL_CERT_FILE needs
+          systemInfo:
+            dataSources:
+            - trustBundle:
+                names: [egress-mitm.ate.dev, system-roots.ate.dev]
+                path: trust-bundle.pem
+        resources:
+          limits:
+            cpuMillicores: 1000
+            memoryBytes: 2147483648     # 2Gi
+        snapshotConfig:
+          preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+    """
     containers = []
     for service in agent.services:
         container = {"name": service["name"], **service["container"]}
@@ -27,14 +73,14 @@ def render_template(agent: Agent, name: str, image: str) -> dict:
         "image": image,
         "env": env_list(app_env(agent)),
         "wakeupProbe": {
-            "httpGet": {"path": "/healthz", "port": 8080},
+            "httpGet": {"path": "/healthz", "port": 8080}, # TODO: change it later
             "timeoutSeconds": agent.warmup_timeout,
         },
         "volumeMounts": [{"name": "system-info", "mountPath": TRUST_DIR}],
     })
     names = [container["name"] for container in containers]
-    if repeated := sorted({n for n in names if names.count(n) > 1}):
-        raise ConfigError(f"{agent.name}: more than one container named {', '.join(repeated)}")
+    if len(set(names)) != len(names):
+        raise ConfigError(f"{agent.name}: container names must be unique: {', '.join(names)}")
 
     template = {
         "metadata": {"atespace": agent.space, "name": name},
@@ -54,33 +100,6 @@ def render_template(agent: Agent, name: str, image: str) -> dict:
         "snapshotConfig": {"preferredFidelity": "SNAPSHOT_FIDELITY_MEMORY"},
     }
     return merge(template, agent.template)
-
-
-def render_egress(agent: Agent) -> dict:
-    """The EgressPolicy of every actor of this agent. No rules: no network."""
-    rules = []
-    allowed_by = {}
-    for block in agent.access:
-        for rule in block["egress"]:
-            for host in rule["hosts"]:
-                if host in allowed_by:
-                    raise ConfigError(
-                        f"{agent.name}: access '{allowed_by[host]}' and '{block['name']}' "
-                        f"both have a rule for {host}"
-                    )
-                allowed_by[host] = block["name"]
-            rules.append(egress_rule(rule, agent.space))
-    return {"rules": rules}
-
-
-def egress_rule(rule: dict, space: str) -> dict:
-    if "secret" not in rule:
-        return {"tlsPassthrough": {"hostnames": rule["hosts"], "ports": {"numbers": [443]}}}
-    header = {"header": rule["header"]}
-    if "prefix" in rule:
-        header["prefix"] = rule["prefix"]
-    header["credentialUri"] = f"ate-secret://k8s.io/default/{space}-secrets/{rule['secret']}"
-    return {"https": {"hostnames": rule["hosts"], "effects": {"replaceHeaders": [header]}}}
 
 
 def app_env(agent: Agent) -> dict[str, str]:

@@ -14,7 +14,8 @@ import yaml
 
 from tarkan.config import Agent, ConfigError, load_agent, read_yaml
 from tarkan.platform import kubectl_ate, without_warnings
-from tarkan.render import render_egress, render_template
+from tarkan.commands.render.actor_template import render_template
+from tarkan.commands.render.egress import render_egress
 
 GOLDEN_POLL_SECONDS = 5
 # On top of the warmup timeout: booting and snapshotting the golden actor.

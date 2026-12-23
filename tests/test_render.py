@@ -1,7 +1,6 @@
 import contextlib
 import io
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +8,8 @@ from unittest import mock
 
 from tarkan.cli import main
 from tarkan.config import ConfigError, load_agent
-from tarkan.render import merge, render_egress, render_template
+from tarkan.commands.render.actor_template import merge, render_template
+from tarkan.commands.render.egress import render_egress
 
 BUNDLE = "/run/ate/egress-trust-bundle/trust-bundle.pem"
 
@@ -47,7 +47,7 @@ class RenderTest(unittest.TestCase):
     def test_json_is_what_the_dispatcher_reads(self):
         agent = self.agent("space: work\naccess: [claude]\n")
         output = io.StringIO()
-        with mock.patch.dict(os.environ, {"TARKAN_HOME": str(self.home)}):
+        with mock.patch("tarkan.constants.HOME", self.home):
             with contextlib.redirect_stdout(output):
                 self.assertFalse(main(["render", "coder", "--json"]))
         self.assertEqual(json.loads(output.getvalue()),
@@ -170,7 +170,7 @@ template:
             ("{space: home, acess: []}", "unknown acess", "access"),
             ("{space: home, services: [postgress]}", "postgress", "postgres, redis"),
             ("{space: home, services: [{postgres: {dbname: x}}]}", "unknown dbname", "db"),
-            ("{space: home, services: [redis, redis]}", "named redis"),
+            ("{space: home, services: [redis, redis]}", "unique: redis, redis, app"),
             ("{space: home, access: [../../x]}", "lowercase"),
             ("{space: home, access: claude}", "must be a list"),
             ("{space: home, resources: {memory: 6G}}", "6Gi"),

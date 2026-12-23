@@ -11,7 +11,7 @@ from tarkan.config import ConfigError, allow_keys, load_agent, read_yaml, typed
 
 NAMESPACE = "tarkan"
 CONTEXT = "kind-tarkan"
-# Agent templates select the pool by this label (see render.py).
+# Agent templates select the pool by this label (see commands/render/actor_template.py).
 POOL_LABELS = {"workload": "tarkan"}
 POLICY_CONFIGMAP = "k8s-credential-provider-namespace-policy"
 

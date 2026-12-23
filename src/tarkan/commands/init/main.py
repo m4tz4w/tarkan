@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from tarkan import paths
+from tarkan import constants
 
 DIRECTORIES = (
     "agents",           # one directory per agent
@@ -19,7 +19,7 @@ def add_parser(commands) -> None:
 
 
 def run(args: argparse.Namespace) -> None:
-    home = paths.home()
+    home = constants.HOME
     created = init(home)
     for path in created:
         print(f"  created  {path}")
