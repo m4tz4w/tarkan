@@ -1,5 +1,0 @@
-rules:
-- tlsPassthrough:
-    hostnames: ["api.anthropic.com"]
-    ports:
-      numbers: [443]

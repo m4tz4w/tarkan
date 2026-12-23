@@ -1,8 +1,0 @@
-rules:
-- https:
-    hostnames: ["api.anthropic.com"]
-    effects:
-      replaceHeaders:
-      - header: Authorization
-        prefix: "Bearer "
-        credentialUri: ate-secret://k8s.io/default/tarkan-secrets/claude-oauth/token

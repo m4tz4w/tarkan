@@ -1,4 +1,0 @@
-policies:
-- atespace: tarkan
-  allowedNamespaces:
-  - tarkan-secrets
