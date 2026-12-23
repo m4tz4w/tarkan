@@ -21,6 +21,9 @@ class BuildTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         init(self.home)
+        patcher = mock.patch("tarkan.constants.HOME", self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         (self.home / "agents/coder").mkdir()
         (self.home / "agents/coder/agent.yaml").write_text("space: private")
 
@@ -47,7 +50,7 @@ class BuildTest(unittest.TestCase):
 
     def test_every_agent_needs_a_dockerfile(self):
         with self.assertRaisesRegex(ConfigError, "Dockerfile is missing"):
-            build(self.home, "coder")
+            build("coder")
 
     @mock.patch("tarkan.commands.build.main.wait_for_golden")
     @mock.patch("tarkan.commands.build.template.kubectl_ate")
@@ -70,7 +73,7 @@ class BuildTest(unittest.TestCase):
         kubectl_ate.side_effect = create
         for file in ("Dockerfile", "PROMPT.md", "warmup.sh", "notes.txt"):
             (self.home / "agents/coder" / file).write_text("")
-        template = build(self.home, "coder")
+        template = build("coder")
         self.assertEqual(built[0], ["PROMPT.md", "server.py", "warmup.sh"])
         self.assertIn("FROM localhost:5001/coder-project:latest\n", built[1])
         self.assertIn("ENV TARKAN_AGENT=coder\n", built[1])
