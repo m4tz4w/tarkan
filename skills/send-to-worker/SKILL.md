@@ -19,8 +19,8 @@ tarkan task status proj-123                    # latest task of an actor, or a t
 tarkan task cancel proj-123                    # the unfinished task of an actor, or a task id
 ```
 
-If there is no `tarkan` command, it is not installed on this machine: see "On a
-laptop" in the README of the tarkan repo.
+If there is no `tarkan` command, it is not installed on this machine: see "On
+your machine" in the README of the tarkan repo.
 
 If `tarkan task check` says there is no address, ask the user for the server's Tailscale
 address (`tailscale ip -4` on the server) and write `http://<ip>:8090` to
