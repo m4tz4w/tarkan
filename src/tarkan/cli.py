@@ -5,15 +5,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 from tarkan import client, constants
 from tarkan.build import build
+from tarkan.commands.apply import main as apply
 from tarkan.commands.init import main as init
 from tarkan.commands.render import main as render
 from tarkan.commands.secret import main as secret
 from tarkan.config import ConfigError
-from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,10 +22,7 @@ def main(argv: list[str] | None = None) -> int:
 
     init.add_parser(commands)
     render.add_parser(commands)
-
-    command = commands.add_parser("apply", help="make the cluster match ~/.tarkan: worker pool and spaces")
-    command.add_argument("--dry-run", action="store_true", help="only print what would be applied")
-    command.set_defaults(run=run_apply)
+    apply.add_parser(commands)
 
     command = commands.add_parser("build", help="build the image, a new template and its golden")
     command.add_argument("agent", help="directory name in ~/.tarkan/agents")
@@ -69,19 +64,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {err.cmd[0]} failed, see above", file=sys.stderr)
         return 1
     return 0
-
-
-def run_apply(args: argparse.Namespace) -> None:
-    home = constants.HOME
-    spaces = load_spaces(home)
-    manifests = render_platform(load_workers(home), worker_image(home), spaces)
-    if args.dry_run:
-        print(yaml.safe_dump_all(manifests, sort_keys=False), end="")
-        print(f"# atespaces: {', '.join(spaces) or 'none, there are no agents yet'}")
-        return
-    apply(home, manifests, spaces)
-    print("Applied. To check the workers:")
-    print(f"  KUBECONFIG={home}/var/kubeconfig kubectl get pods -n tarkan")
 
 
 def run_build(args: argparse.Namespace) -> None:

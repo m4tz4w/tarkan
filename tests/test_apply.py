@@ -4,12 +4,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tarkan.config import ConfigError
+from tarkan.commands.apply.cluster import render_cluster
+from tarkan.commands.apply.config import load_spaces, load_workers, worker_image
+from tarkan.commands.apply.main import create_atespace
 from tarkan.commands.init.main import init
-from tarkan.platform import create_atespace, load_spaces, load_workers, render_platform, worker_image
+from tarkan.config import ConfigError
 
 
-class PlatformTest(unittest.TestCase):
+class ApplyTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -19,7 +21,7 @@ class PlatformTest(unittest.TestCase):
     def test_pool_from_starter_config(self):
         (self.home / "var/worker-images.txt").write_text(
             "# abc\nateworker-gvisor: reg/g@sha256:1\nateworker-microvm: reg/m@sha256:2\n")
-        namespace, pool, policy = render_platform(
+        namespace, pool, policy = render_cluster(
             load_workers(self.home), worker_image(self.home), [])
         self.assertEqual(namespace["metadata"]["name"], "tarkan")
         self.assertEqual(pool["metadata"]["labels"], {"workload": "tarkan"})
@@ -38,7 +40,7 @@ class PlatformTest(unittest.TestCase):
         spaces = load_spaces(self.home)
         self.assertEqual(spaces, ["private", "work"])
 
-        manifests = render_platform(load_workers(self.home), "img", spaces)
+        manifests = render_cluster(load_workers(self.home), "img", spaces)
         names = [(m["kind"], m["metadata"]["name"]) for m in manifests]
         self.assertIn(("Namespace", "private-secrets"), names)
         self.assertIn(("Namespace", "work-secrets"), names)
