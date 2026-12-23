@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from tarkan.config import ConfigError
-from tarkan.init import init
+from tarkan.commands.init.main import init
 from tarkan.platform import create_atespace, load_spaces, load_workers, render_platform, worker_image
 
 

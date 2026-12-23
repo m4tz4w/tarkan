@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tarkan.init import init
+from tarkan.commands.init.main import init
 
 
 class InitTest(unittest.TestCase):

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from tarkan.build import agent_dockerfile, build, golden_status, pushed_digest
 from tarkan.config import ConfigError
-from tarkan.init import init
+from tarkan.commands.init.main import init
 
 DIGEST = "sha256:" + "ab" * 32
 

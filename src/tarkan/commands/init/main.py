@@ -1,7 +1,9 @@
 """tarkan init: create the user's directory with a starter config."""
 
-from importlib.resources import files
+import argparse
 from pathlib import Path
+
+from tarkan import paths
 
 DIRECTORIES = (
     "agents",           # one directory per agent
@@ -9,6 +11,19 @@ DIRECTORIES = (
     "blocks/services",  # own service blocks, e.g. mysql.yaml
     "var",              # generated: substrate, kubeconfig, state, logs
 )
+
+
+def add_parser(commands) -> None:
+    command = commands.add_parser("init", help="create the tarkan home directory (~/.tarkan)")
+    command.set_defaults(run=run)
+
+
+def run(args: argparse.Namespace) -> None:
+    home = paths.home()
+    created = init(home)
+    for path in created:
+        print(f"  created  {path}")
+    print(f"{home} is ready" if created else f"{home} was already set up, nothing changed")
 
 
 def init(home: Path) -> list[Path]:
@@ -21,7 +36,7 @@ def init(home: Path) -> list[Path]:
             created.append(directory)
 
     starter_files = {
-        "config.yaml": files("tarkan").joinpath("starter/config.yaml").read_text(),
+        "config.yaml": Path(__file__).with_name("config.yaml").read_text(),
         # The home can be a private git repo; var/ holds the kubeconfig.
         ".gitignore": "var/\n",
     }

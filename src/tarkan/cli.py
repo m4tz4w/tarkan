@@ -11,8 +11,8 @@ import yaml
 
 from tarkan import client, paths
 from tarkan.build import build
+from tarkan.commands.init import main as init
 from tarkan.config import ConfigError, load_agent
-from tarkan.init import init
 from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
 from tarkan.secrets import needs_user, parse_target, save, secret_data
 from tarkan.render import render_egress, render_template
@@ -24,8 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
 
-    command = commands.add_parser("init", help="create the tarkan home directory (~/.tarkan)")
-    command.set_defaults(run=run_init)
+    init.add_parser(commands)
 
     command = commands.add_parser("render", help="show the Substrate manifests of an agent")
     command.add_argument("agent", help="directory name in ~/.tarkan/agents")
@@ -82,14 +81,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {err.cmd[0]} failed, see above", file=sys.stderr)
         return 1
     return 0
-
-
-def run_init(args: argparse.Namespace) -> None:
-    home = paths.home()
-    created = init(home)
-    for path in created:
-        print(f"  created  {path}")
-    print(f"{home} is ready" if created else f"{home} was already set up, nothing changed")
 
 
 def run_render(args: argparse.Namespace) -> None:
