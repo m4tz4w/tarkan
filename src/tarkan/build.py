@@ -83,7 +83,12 @@ def build(home: Path, name: str) -> str:
 
 
 # Files of the agent's directory that go next to the runtime in /opt/tarkan.
-AGENT_FILES = ("PROMPT.md", "setup.sh")
+# PROMPT.md and setup.sh are described in runtime/server.py. warmup.sh runs in the
+# golden boot, before the server starts, so what it leaves behind (a filled
+# database, caches) is in the golden snapshot and every new actor has it. It has
+# no network but the agent's own services, and warmup_timeout seconds.
+AGENT_FILES = ("PROMPT.md", "setup.sh", "warmup.sh")
+SERVER = "python3 -u /opt/tarkan/server.py"
 
 
 def agent_dockerfile(agent: str, project_image: str, runtime_image: str, user: str,
@@ -97,6 +102,11 @@ def agent_dockerfile(agent: str, project_image: str, runtime_image: str, user: s
             " && apt-get install -y --no-install-recommends git ca-certificates"
             " && rm -rf /var/lib/apt/lists/*)"
         )
+    entrypoint = SERVER.split()
+    if "warmup.sh" in extras:
+        # The wakeup probe needs the server, so the snapshot waits for the warmup;
+        # a failed warmup starts no server and fails the build.
+        entrypoint = ["sh", "-c", f"bash /opt/tarkan/warmup.sh && exec {SERVER}"]
     lines += [
         f"COPY --from={runtime_image} /opt/tarkan /opt/tarkan",
         *(f"COPY --chmod=0755 {name} /opt/tarkan/{name}" for name in extras),
@@ -105,7 +115,7 @@ def agent_dockerfile(agent: str, project_image: str, runtime_image: str, user: s
         f"ENV TARKAN_AGENT={agent}",
         f"USER {user or 'root'}",
         # Replaces the project's own ENTRYPOINT and CMD.
-        'ENTRYPOINT ["python3", "-u", "/opt/tarkan/server.py"]',
+        f"ENTRYPOINT {json.dumps(entrypoint)}",
         "",
     ]
     return "\n".join(lines)

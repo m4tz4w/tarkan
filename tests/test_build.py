@@ -59,6 +59,13 @@ class BuildTest(unittest.TestCase):
         self.assertIn("COPY --chmod=0755 setup.sh /opt/tarkan/setup.sh", text)
         self.assertNotIn("setup.sh", agent_dockerfile("coder", "p", "r", "a", False))
 
+    def test_warmup_runs_before_the_server(self):
+        text = agent_dockerfile("coder", "p", "r", "a", False, ["warmup.sh"])
+        self.assertIn("COPY --chmod=0755 warmup.sh /opt/tarkan/warmup.sh", text)
+        self.assertEqual(text.splitlines()[-1],
+                         'ENTRYPOINT ["sh", "-c", "bash /opt/tarkan/warmup.sh'
+                         ' && exec python3 -u /opt/tarkan/server.py"]')
+
     def test_github_brings_git_and_root_is_the_default_user(self):
         text = agent_dockerfile("coder", "p", "r", "", True)
         self.assertIn("command -v git", text)
