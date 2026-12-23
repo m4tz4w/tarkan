@@ -7,7 +7,7 @@ from tarkan import constants
 from tarkan.commands.apply.cluster import render_cluster, to_yaml
 from tarkan.commands.apply.config import load_spaces, load_workers, worker_image
 from tarkan.config import ConfigError
-from tarkan.kubectl import kubectl, kubectl_ate, without_warnings
+from tarkan.kubectl import kubectl, kubectl_ate
 
 
 def add_parser(commands) -> None:
@@ -37,10 +37,11 @@ def apply(home: Path, manifests: list[dict], spaces: list[str]) -> None:
 
 
 def create_atespace(home: Path, name: str) -> None:
-    result = kubectl_ate(home, "create", "atespace", name, capture_output=True)
-    if result.returncode == 0:
-        print(f"atespace/{name} created")
-    elif "already exists" in result.stderr:
+    try:
+        kubectl_ate(home, "create", "atespace", name)
+    except ConfigError as err:
+        if "already exists" not in str(err):
+            raise
         print(f"atespace/{name} unchanged")
     else:
-        raise ConfigError(f"could not create atespace {name}:\n{without_warnings(result.stderr)}")
+        print(f"atespace/{name} created")

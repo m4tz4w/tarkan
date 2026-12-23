@@ -5,9 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tarkan import client, constants
-from tarkan.build import build
+from tarkan import client
 from tarkan.commands.apply import main as apply
+from tarkan.commands.build import main as build
 from tarkan.commands.init import main as init
 from tarkan.commands.render import main as render
 from tarkan.commands.secret import main as secret
@@ -23,11 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     init.add_parser(commands)
     render.add_parser(commands)
     apply.add_parser(commands)
-
-    command = commands.add_parser("build", help="build the image, a new template and its golden")
-    command.add_argument("agent", help="directory name in ~/.tarkan/agents")
-    command.set_defaults(run=run_build)
-
+    build.add_parser(commands)
     secret.add_parser(commands)
 
     # The commands below only talk to the dispatcher, so they work on any machine.
@@ -64,13 +60,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {err.cmd[0]} failed, see above", file=sys.stderr)
         return 1
     return 0
-
-
-def run_build(args: argparse.Namespace) -> None:
-    print(f"tarkan home: {constants.HOME}")
-    template = build(constants.HOME, args.agent)
-    print(f"Built {template}. To give a new actor its first task:")
-    print(f"  dispatcher run {args.agent} <actor-name> <prompt>")
 
 
 def run_send(args: argparse.Namespace) -> None:

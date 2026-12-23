@@ -36,7 +36,7 @@ event(type="result", is_error=False, session_id="s-1", result="\\n".join(sys.arg
 
 
 def load_server():
-    with as_file(files("tarkan").joinpath("runtime", "server.py")) as path:
+    with as_file(files("tarkan").joinpath("commands", "build", "server.py")) as path:
         spec = importlib.util.spec_from_file_location("agent_server", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

@@ -55,7 +55,6 @@ for template in $TEMPLATES; do
     log "  keep $template, it has actors"
   else
     kubectl ate delete actor-template "$template" -a "$SPACE"
-    rm -rf "$TARKAN_HOME/var/builds/$AGENT/$template"
   fi
 done
 

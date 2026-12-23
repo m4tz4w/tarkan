@@ -60,6 +60,12 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["env"]["KUBECONFIG"],
                          str(self.home / "var" / "kubeconfig"))
 
+    @mock.patch("tarkan.kubectl.subprocess.run")
+    def test_atespace_that_cannot_be_created(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, "", "no --token-file\nno connection")
+        with self.assertRaisesRegex(ConfigError, "create atespace failed:\nno connection"):
+            create_atespace(self.home, "private")
+
     def test_worker_image_needs_install(self):
         with self.assertRaisesRegex(ConfigError, "run install.sh"):
             worker_image(self.home)
