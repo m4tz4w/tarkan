@@ -49,7 +49,7 @@ class PlatformTest(unittest.TestCase):
             "- atespace: private\n  allowedNamespaces:\n  - private-secrets\n"
             "- atespace: work\n  allowedNamespaces:\n  - work-secrets\n"))
 
-    @mock.patch("tarkan.platform.subprocess.run")
+    @mock.patch("tarkan.kubectl.subprocess.run")
     def test_atespace_call_puts_no_flag_before_the_plugin(self, run):
         run.return_value = subprocess.CompletedProcess([], 1, "", "Atespace x already exists")
         create_atespace(self.home, "private")

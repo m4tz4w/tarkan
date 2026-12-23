@@ -13,7 +13,7 @@ from pathlib import Path
 import yaml
 
 from tarkan.config import Agent, ConfigError, load_agent, read_yaml
-from tarkan.platform import kubectl_ate, without_warnings
+from tarkan.kubectl import kubectl_ate, without_warnings
 from tarkan.commands.render.actor_template import render_template
 from tarkan.commands.render.egress import render_egress
 

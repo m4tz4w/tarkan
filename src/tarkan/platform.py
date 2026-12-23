@@ -1,16 +1,14 @@
 """tarkan apply: the cluster-wide pieces that every agent needs."""
 
-import os
 import re
-import subprocess
 from pathlib import Path
 
 import yaml
 
 from tarkan.config import ConfigError, allow_keys, load_agent, read_yaml, typed
+from tarkan.kubectl import kubectl, kubectl_ate, without_warnings
 
 NAMESPACE = "tarkan"
-CONTEXT = "kind-tarkan"
 # Agent templates select the pool by this label (see commands/render/actor_template.py).
 POOL_LABELS = {"workload": "tarkan"}
 POLICY_CONFIGMAP = "k8s-credential-provider-namespace-policy"
@@ -103,22 +101,6 @@ def to_yaml(manifests: list[dict]) -> str:
     return yaml.safe_dump_all(manifests, sort_keys=False)
 
 
-def kubectl(home: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
-    """kubectl on the tarkan cluster, whatever the user's own kubeconfig says."""
-    return subprocess.run(["kubectl", "--context", CONTEXT, *args],
-                          env=tarkan_env(home), text=True, **kwargs)
-
-
-def kubectl_ate(home: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
-    """The kubectl-ate plugin. kubectl refuses flags before a plugin name, so the
-    cluster comes from tarkan's kubeconfig alone, whose only context is tarkan's."""
-    return subprocess.run(["kubectl", "ate", *args], env=tarkan_env(home), text=True, **kwargs)
-
-
-def tarkan_env(home: Path) -> dict[str, str]:
-    return {**os.environ, "KUBECONFIG": str(home / "var" / "kubeconfig")}
-
-
 def apply(home: Path, manifests: list[dict], spaces: list[str]) -> None:
     kubectl(home, "apply", "--server-side", "--field-manager=tarkan", "--force-conflicts",
             "-f", "-", input=to_yaml(manifests), check=True)
@@ -134,8 +116,3 @@ def create_atespace(home: Path, name: str) -> None:
         print(f"atespace/{name} unchanged")
     else:
         raise ConfigError(f"could not create atespace {name}:\n{without_warnings(result.stderr)}")
-
-
-def without_warnings(text: str) -> str:
-    # kubectl ate warns on every call that it acts as the shared ate-client.
-    return "\n".join(line for line in text.splitlines() if "no --token-file" not in line)
