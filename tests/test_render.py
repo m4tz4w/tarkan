@@ -84,7 +84,7 @@ env: {DB_PORT: 5432, DB_SSL: false}
         self.assertEqual({e["name"]: e["value"] for e in app["env"]}, {
             "NODE_EXTRA_CA_CERTS": BUNDLE, "SSL_CERT_FILE": BUNDLE,
             "REQUESTS_CA_BUNDLE": BUNDLE, "GIT_SSL_CAINFO": BUNDLE,
-            "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-placeholder",
+            "ANTHROPIC_API_KEY": "sk-ant-api03-placeholder",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "GH_TOKEN": "placeholder", "GIT_CONFIG_COUNT": "1",
             "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
@@ -97,24 +97,24 @@ env: {DB_PORT: 5432, DB_SSL: false}
         self.assertEqual(template["resources"],
                          {"limits": {"cpuMillicores": 2000, "memoryBytes": 6442450944}})
 
-        def rule(host, prefix, secret):
+        def rule(host, secret, **header):
             uri = f"ate-secret://k8s.io/default/work-secrets/{secret}"
             return {"https": {"hostnames": [host], "effects": {"replaceHeaders": [
-                {"header": "Authorization", "prefix": prefix, "credentialUri": uri}]}}}
+                {**header, "credentialUri": uri}]}}}
         self.assertEqual(render_egress(self.agent(text)), {"rules": [
-            rule("api.anthropic.com", "Bearer ", "claude/token"),
-            rule("github.com", "Basic ", "github/basic"),
-            rule("api.github.com", "Bearer ", "github/token"),
+            rule("api.anthropic.com", "claude/token", header="x-api-key"),
+            rule("github.com", "github/basic", header="Authorization", prefix="Basic "),
+            rule("api.github.com", "github/token", header="Authorization", prefix="Bearer "),
         ]})
 
     def test_jira_block(self):
-        text = "{space: work, access: [{jira: {cloud_id: abc-123}}]}"
+        text = "{space: work, access: [{jira: {site: example.atlassian.net, cloud_id: abc-123}}]}"
         env = self.app_env(text)
-        self.assertEqual(env["JIRA_URL"], "https://adverity.atlassian.net")
+        self.assertEqual(env["JIRA_URL"], "https://example.atlassian.net")
         self.assertEqual(env["JIRA_CLOUD_ID"], "abc-123")
         self.assertEqual(env["JIRA_API_TOKEN"], "placeholder")
         [rule] = render_egress(self.agent(text))["rules"]
-        self.assertEqual(rule["https"]["hostnames"], ["adverity.atlassian.net", "api.atlassian.com"])
+        self.assertEqual(rule["https"]["hostnames"], ["example.atlassian.net", "api.atlassian.com"])
         self.assertEqual(rule["https"]["effects"]["replaceHeaders"][0]["credentialUri"],
                          "ate-secret://k8s.io/default/work-secrets/jira/basic")
 
@@ -127,7 +127,7 @@ env: {DB_PORT: 5432, DB_SSL: false}
         self.write("blocks/access/claude.yaml", "env: {MINE: 1}")
         env = self.app_env("{space: home, access: [claude]}")
         self.assertEqual(env["MINE"], "1")
-        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
 
     def test_egress_without_secret_is_passed_through(self):
         self.write("blocks/access/web.yaml", "egress: [{hosts: ['*']}]")
@@ -173,6 +173,7 @@ template:
             ("{space: home, services: [redis, redis]}", "unique: redis, redis, app"),
             ("{space: home, access: [../../x]}", "lowercase"),
             ("{space: home, access: claude}", "must be a list"),
+            ("{space: home, access: [jira]}", "'jira' needs a value for site"),
             ("{space: home, resources: {memory: 6G}}", "6Gi"),
             ("{space: home, resources: {cpu: two}}", "cpu"),
             ("{space: home, env: {A: }}", "env A"),

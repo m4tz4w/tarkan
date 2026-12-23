@@ -113,9 +113,10 @@ def load_block(home: Path, kind: str, use: object, used_in: Path) -> dict:
     allow_keys(block, {"params", "env", "egress"} if kind == "access" else {"params", "container"}, path)
     defaults = typed(block, "params", dict, path)
     allow_keys(params, set(defaults), f"{used_in}: parameters of '{use}'")
-    block = fill_params(
-        {k: v for k, v in block.items() if k != "params"}, {**defaults, **params}, path
-    )
+    params = {**defaults, **params}
+    if missing := [name for name, value in params.items() if value is None]:
+        raise ConfigError(f"{used_in}: '{use}' needs a value for {', '.join(missing)}")
+    block = fill_params({k: v for k, v in block.items() if k != "params"}, params, path)
     block["name"] = use
     if kind == "access":
         block["env"] = env_strings(typed(block, "env", dict, path), path)

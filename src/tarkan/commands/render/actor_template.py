@@ -36,8 +36,8 @@ def render_template(agent: Agent, name: str, image: str) -> dict:
           env:
           - name: SSL_CERT_FILE         # trust the egress gateway, see TRUST_ENV
             value: /run/ate/egress-trust-bundle/trust-bundle.pem
-          - name: CLAUDE_CODE_OAUTH_TOKEN
-            value: sk-ant-oat01-placeholder    # the gateway puts in the real token
+          - name: ANTHROPIC_API_KEY
+            value: sk-ant-api03-placeholder    # the gateway puts in the real key
           - ...
           wakeupProbe:                  # ready when the agent server answers
             httpGet:

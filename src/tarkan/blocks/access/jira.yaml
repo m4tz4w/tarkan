@@ -2,7 +2,7 @@
 # Jiraffe build that header from the placeholders below, and the gateway
 # replaces the whole header with the real one from the jira secret.
 params:
-  site: adverity.atlassian.net
+  site:          # required, like example.atlassian.net
   cloud_id: ""   # curl -s https://<site>/_edge/tenant_info
 env:
   JIRA_URL: https://${site}
