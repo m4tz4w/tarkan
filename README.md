@@ -106,7 +106,7 @@ mkdir -p ~/.local/bin ~/.config/tarkan
 ln -s ~/.local/share/tarkan/venv/bin/tarkan ~/.local/bin/tarkan   # must be in PATH
 
 echo 'http://<tailscale ip of the server>:8090' > ~/.config/tarkan/dispatcher
-echo 'coder' > ~/.config/tarkan/agent
+echo 'coder' > ~/.config/tarkan/agent      # the default agent
 tarkan task check
 ```
 
@@ -129,6 +129,9 @@ tarkan task status proj-123
 tarkan task list
 tarkan task cancel proj-123
 ```
+
+The agent is the one named in a `.tarkan` file in your repo, or else in
+`~/.config/tarkan/agent`. `--agent` overrides both.
 
 Sending again to `proj-123` continues the same conversation. `--new` starts a fresh one
 in the same VM.

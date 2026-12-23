@@ -70,6 +70,8 @@ class ClientTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("TARKAN_DISPATCHER", None)
+        # Away from this repo, which has a .tarkan of its own.
+        self.enterContext(contextlib.chdir(self.home))
 
     def run_cli(self, *args, stdin="", code=0):
         out, err = io.StringIO(), io.StringIO()
@@ -93,6 +95,17 @@ class ClientTest(unittest.TestCase):
             ('# Plan "zażółć"\n', {"agent": "other", "actor": "proj-1", "new": True}),
             ("do it", {"agent": "coder", "actor": "proj-1", "new": False}),
         ])
+
+    def test_agent_of_the_repo(self):
+        (self.home / "repo/src").mkdir(parents=True)
+        (self.home / "repo/.tarkan").write_text("repo-agent\n")
+        with contextlib.chdir(self.home / "repo/src"):
+            self.run_cli("send", "proj-1", "x")
+            self.run_cli("send", "proj-1", "x", "--agent", "other")
+        (self.home / ".tarkan").mkdir()  # the tarkan home of a server
+        self.run_cli("send", "proj-1", "x")
+        agents = [task["metadata"]["agent"] for task in FakeDispatcher.tasks]
+        self.assertEqual(agents, ["coder", "other", "repo-agent"])
 
     def test_status_and_cancel_by_actor(self):
         done = {"id": "old", "metadata": {"actor": "proj-1"}, "status": {"state": "TASK_STATE_COMPLETED"},

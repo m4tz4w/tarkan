@@ -3,7 +3,7 @@ away from the server, for example on a laptop.
 
 Settings are one-line files in ~/.config/tarkan:
   dispatcher  its address, like http://100.x.y.z:8090 ($TARKAN_DISPATCHER wins)
-  agent       the default agent
+  agent       the default agent, for repos without a .tarkan file
 """
 
 import json
@@ -32,7 +32,17 @@ def config_dir() -> Path:
 
 
 def setting(name: str) -> str:
-    path = config_dir() / name
+    return first_line(config_dir() / name)
+
+
+def repo_agent() -> str:
+    """The agent named in .tarkan, in this directory or the nearest one above it."""
+    here = Path.cwd()
+    # ~/.tarkan is a directory on the server, so it never counts.
+    return next((first_line(d / ".tarkan") for d in (here, *here.parents) if (d / ".tarkan").is_file()), "")
+
+
+def first_line(path: Path) -> str:
     return (path.read_text().splitlines() or [""])[0].strip() if path.is_file() else ""
 
 
@@ -72,9 +82,10 @@ def check() -> str:
 
 
 def send_message(actor: str, prompt: str, agent: str = "", new: bool = False) -> Task:
-    agent = agent or setting("agent")
+    agent = agent or repo_agent() or setting("agent")
     if not agent:
-        raise DispatcherError(f"no agent; give --agent NAME or put the name in {config_dir() / 'agent'}")
+        raise DispatcherError("no agent; give --agent NAME, or put the name in .tarkan "
+                              f"in the repo or in {config_dir() / 'agent'}")
     size = len(prompt.encode())
     if size > MAX_PROMPT:
         raise DispatcherError(f"the prompt has {size} bytes, the limit is {MAX_PROMPT}")

@@ -13,7 +13,7 @@ Answer in the user's language. Everything goes through the `tarkan` CLI:
 
 ```bash
 tarkan task check                              # is the dispatcher reachable?
-tarkan task send proj-123 --file PLAN_FILE     # --agent NAME, default: ~/.config/tarkan/agent
+tarkan task send proj-123 --file PLAN_FILE     # --agent NAME, default: .tarkan in the repo, then ~/.config/tarkan/agent
 tarkan task list                               # all tasks, newest first
 tarkan task status proj-123                    # latest task of an actor, or a task id
 tarkan task cancel proj-123                    # the unfinished task of an actor, or a task id
@@ -24,8 +24,11 @@ your machine" in the README of the tarkan repo.
 
 If `tarkan task check` says there is no address, ask the user for the server's Tailscale
 address (`tailscale ip -4` on the server) and write `http://<ip>:8090` to
-`~/.config/tarkan/dispatcher`. If it says there is no agent, ask for its name and
-write it to `~/.config/tarkan/agent`. If there is no answer, ask whether Tailscale is on.
+`~/.config/tarkan/dispatcher`. If there is no answer, ask whether Tailscale is on.
+
+Run `tarkan task send` from inside the repo the work is about: the agent comes from its
+`.tarkan` file. If there is no agent, ask for its name, pass it with `--agent` and offer
+to write it to `.tarkan`.
 
 ## Sending
 

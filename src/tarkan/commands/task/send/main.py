@@ -16,7 +16,7 @@ def add_parser(commands) -> None:
     source.add_argument("prompt", nargs="?", help="the task")
     source.add_argument("-f", "--file", help="read the task from a file, - for stdin")
 
-    command.add_argument("--agent", default="", help="default: the name in ~/.config/tarkan/agent")
+    command.add_argument("--agent", default="", help="default: the name in .tarkan in the repo, then in ~/.config/tarkan/agent")
     command.add_argument("--new", action="store_true", help="start a new conversation in the actor")
     command.set_defaults(run=run)
 
