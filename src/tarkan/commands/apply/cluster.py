@@ -2,7 +2,7 @@
 
 import yaml
 
-from tarkan.platform import secrets_namespace
+from tarkan.constants import secrets_namespace
 
 NAMESPACE = "tarkan"
 # Agent templates select the pool by this label (see commands/render/actor_template.py).

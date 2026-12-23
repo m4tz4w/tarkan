@@ -1,6 +1,7 @@
 """The EgressPolicy: which hosts an agent may reach, and with which secrets."""
 
 from tarkan.config import Agent, ConfigError
+from tarkan.constants import secrets_namespace
 
 
 def render_egress(agent: Agent) -> dict:
@@ -26,5 +27,5 @@ def egress_rule(rule: dict, space: str) -> dict:
     header = {"header": rule["header"]}
     if "prefix" in rule:
         header["prefix"] = rule["prefix"]
-    header["credentialUri"] = f"ate-secret://k8s.io/default/{space}-secrets/{rule['secret']}"
+    header["credentialUri"] = f"ate-secret://k8s.io/default/{secrets_namespace(space)}/{rule['secret']}"
     return {"https": {"hostnames": rule["hosts"], "effects": {"replaceHeaders": [header]}}}

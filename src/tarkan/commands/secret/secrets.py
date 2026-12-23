@@ -6,8 +6,8 @@ import re
 from pathlib import Path
 
 from tarkan.config import ConfigError, check_name
+from tarkan.constants import secrets_namespace
 from tarkan.kubectl import kubectl
-from tarkan.platform import secrets_namespace
 
 KEY = re.compile(r"[A-Za-z0-9._-]+")
 
