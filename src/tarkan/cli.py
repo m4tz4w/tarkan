@@ -1,7 +1,6 @@
 """Command line entry point: one subparser per command."""
 
 import argparse
-import getpass
 import subprocess
 import sys
 from pathlib import Path
@@ -12,9 +11,9 @@ from tarkan import client, constants
 from tarkan.build import build
 from tarkan.commands.init import main as init
 from tarkan.commands.render import main as render
+from tarkan.commands.secret import main as secret
 from tarkan.config import ConfigError
 from tarkan.platform import apply, load_spaces, load_workers, render_platform, worker_image
-from tarkan.secrets import needs_user, parse_target, save, secret_data
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,12 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("agent", help="directory name in ~/.tarkan/agents")
     command.set_defaults(run=run_build)
 
-    command = commands.add_parser("secret", help="manage the secrets agents use")
-    secret_commands = command.add_subparsers(required=True, metavar="SUBCOMMAND")
-    command = secret_commands.add_parser("set", help="save a token; you are asked for it")
-    command.add_argument("target", help="<space>/<secret>, e.g. private/claude")
-    command.add_argument("--key", default="token", help="key in the secret (default: token)")
-    command.set_defaults(run=run_secret_set)
+    secret.add_parser(commands)
 
     # The commands below only talk to the dispatcher, so they work on any machine.
     command = commands.add_parser("send", help="hand a task to the dispatcher; it goes on without you")
@@ -95,16 +89,6 @@ def run_build(args: argparse.Namespace) -> None:
     template = build(constants.HOME, args.agent)
     print(f"Built {template}. To give a new actor its first task:")
     print(f"  dispatcher run {args.agent} <actor-name> <prompt>")
-
-
-def run_secret_set(args: argparse.Namespace) -> None:
-    space, name = parse_target(args.target)
-    user = input(f"{name} account email: ") if needs_user(name, args.key) else ""
-    # Not echoed, and never passed on a command line or written to a file.
-    token = getpass.getpass(f"{name} {args.key} (hidden): ")
-    data = secret_data(name, args.key, token, user)
-    save(constants.HOME, space, name, data)
-    print(f"saved {', '.join(data)} in {name}, space {space}")
 
 
 def run_send(args: argparse.Namespace) -> None:

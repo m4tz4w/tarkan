@@ -2,7 +2,7 @@ import base64
 import unittest
 
 from tarkan.config import ConfigError
-from tarkan.secrets import parse_target, secret_data, secret_manifest
+from tarkan.commands.secret.secrets import parse_target, secret_data, secret_manifest
 
 
 class SecretsTest(unittest.TestCase):

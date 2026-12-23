@@ -1,4 +1,4 @@
-"""tarkan secret set: tokens go straight to Kubernetes, never to a file."""
+"""Kubernetes Secrets: tokens go straight to the cluster, never to a file."""
 
 import base64
 import json
