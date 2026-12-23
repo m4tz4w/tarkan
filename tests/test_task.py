@@ -75,7 +75,7 @@ class ClientTest(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
               mock.patch("sys.stdin", io.StringIO(stdin))):
-            self.assertEqual(main(list(args)), code, err.getvalue())
+            self.assertEqual(main(["task", *args]), code, err.getvalue())
         return err.getvalue() if code else out.getvalue()
 
     def test_check(self):
@@ -101,7 +101,7 @@ class ClientTest(unittest.TestCase):
         self.assertIn("all done", self.run_cli("status", "proj-1"))
         self.assertIn("no unfinished task", self.run_cli("cancel", "proj-1", code=1))
         self.run_cli("send", "proj-1", "more")
-        self.assertEqual(len(self.run_cli("tasks").splitlines()), 2)
+        self.assertEqual(len(self.run_cli("list").splitlines()), 2)
         self.assertIn("canceled", self.run_cli("cancel", "proj-1"))
         self.assertIn("no task of actor proj-2", self.run_cli("status", "proj-2", code=1))
 

@@ -3,14 +3,14 @@
 import argparse
 import subprocess
 import sys
-from pathlib import Path
 
-from tarkan import client
 from tarkan.commands.apply import main as apply
 from tarkan.commands.build import main as build
 from tarkan.commands.init import main as init
 from tarkan.commands.render import main as render
 from tarkan.commands.secret import main as secret
+from tarkan.commands.task import main as task
+from tarkan.commands.task.client import DispatcherError
 from tarkan.config import ConfigError
 
 
@@ -25,65 +25,15 @@ def main(argv: list[str] | None = None) -> int:
     apply.add_parser(commands)
     build.add_parser(commands)
     secret.add_parser(commands)
-
-    # The commands below only talk to the dispatcher, so they work on any machine.
-    command = commands.add_parser("send", help="hand a task to the dispatcher; it goes on without you")
-    command.add_argument("actor", help="who does it, e.g. proj-123; created if needed")
-    source = command.add_mutually_exclusive_group(required=True)
-    source.add_argument("prompt", nargs="?", help="the task")
-    source.add_argument("-f", "--file", help="read the task from a file, - for stdin")
-    command.add_argument("--agent", default="", help="default: the name in ~/.config/tarkan/agent")
-    command.add_argument("--new", action="store_true", help="start a new conversation in the actor")
-    command.set_defaults(run=run_send)
-
-    command = commands.add_parser("tasks", help="list the dispatcher's tasks, newest first")
-    command.set_defaults(run=run_tasks)
-
-    command = commands.add_parser("status", help="show a task: its state, last steps and result")
-    command.add_argument("task", help="actor name (its latest task) or task id")
-    command.set_defaults(run=run_status)
-
-    command = commands.add_parser("cancel", help="stop a task and suspend its actor")
-    command.add_argument("task", help="actor name (its unfinished task) or task id")
-    command.set_defaults(run=run_cancel)
-
-    command = commands.add_parser("check", help="check the connection to the dispatcher")
-    command.set_defaults(run=run_check)
+    task.add_parser(commands)
 
     args = parser.parse_args(argv)
     try:
         args.run(args)
-    except (ConfigError, client.DispatcherError, OSError) as err:
+    except (ConfigError, DispatcherError, OSError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as err:
         print(f"error: {err.cmd[0]} failed, see above", file=sys.stderr)
         return 1
     return 0
-
-
-def run_send(args: argparse.Namespace) -> None:
-    if args.file == "-":
-        prompt = sys.stdin.read()
-    elif args.file:
-        prompt = Path(args.file).read_text(encoding="utf-8")
-    else:
-        prompt = args.prompt
-    print(client.describe(client.send(args.actor, prompt, args.agent, args.new)))
-
-
-def run_tasks(args: argparse.Namespace) -> None:
-    for task in client.tasks():
-        print(client.summary(task))
-
-
-def run_status(args: argparse.Namespace) -> None:
-    print(client.describe(client.status(args.task)))
-
-
-def run_cancel(args: argparse.Namespace) -> None:
-    print(client.describe(client.cancel(args.task)))
-
-
-def run_check(args: argparse.Namespace) -> None:
-    print(f"ok: {client.check()} at {client.address()}")

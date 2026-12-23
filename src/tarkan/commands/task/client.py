@@ -14,9 +14,10 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from tarkan.commands.task.task import Task
+
 # claude gets the prompt as one argument; this is Linux's limit for one.
 MAX_PROMPT = 128 * 1024 - 1
-FINISHED = {"completed", "failed", "canceled", "rejected"}
 TASK_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # The dispatcher is on the tailnet: never go through an HTTP proxy.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -70,21 +71,22 @@ def check() -> str:
     return fetch(address() + "/.well-known/agent-card.json", 10)["name"]
 
 
-def send(actor: str, prompt: str, agent: str = "", new: bool = False) -> dict:
+def send_message(actor: str, prompt: str, agent: str = "", new: bool = False) -> Task:
     agent = agent or setting("agent")
     if not agent:
         raise DispatcherError(f"no agent; give --agent NAME or put the name in {config_dir() / 'agent'}")
     size = len(prompt.encode())
     if size > MAX_PROMPT:
         raise DispatcherError(f"the prompt has {size} bytes, the limit is {MAX_PROMPT}")
-    return call("SendMessage", {
+    answer = call("SendMessage", {
         "message": {"messageId": str(uuid.uuid4()), "role": "ROLE_USER", "parts": [{"text": prompt}]},
         "metadata": {"agent": agent, "actor": actor, "new": new},
         "configuration": {"returnImmediately": True},
-    })["task"]
+    })
+    return Task.from_a2a(answer["task"])
 
 
-def tasks() -> list[dict]:
+def list_tasks() -> list[Task]:
     """All tasks, newest first."""
     found, token = [], ""
     while True:
@@ -92,66 +94,32 @@ def tasks() -> list[dict]:
         if token:
             params["pageToken"] = token
         page = call("ListTasks", params)
-        found += page.get("tasks") or []
+        found += [Task.from_a2a(task) for task in page.get("tasks") or []]
         token = page.get("nextPageToken")
         if not token:
             return found
 
 
-def status(name: str) -> dict:
-    return call("GetTask", {"id": find(name)})
+def get_task(name: str) -> Task:
+    return Task.from_a2a(call("GetTask", {"id": find(name)}))
 
 
-def cancel(name: str) -> dict:
+def cancel_task(name: str) -> Task:
     # The answer comes after the agent stopped and its actor is suspended.
-    return call("CancelTask", {"id": find(name, unfinished=True)}, timeout=360)
+    return Task.from_a2a(call("CancelTask", {"id": find(name, unfinished=True)}, timeout=360))
 
 
 def find(name: str, unfinished: bool = False) -> str:
     """The id of a task, given that id or the name of its actor."""
     if TASK_ID.fullmatch(name):
         return name
-    found = [task for task in tasks() if actor(task) == name]
+    found = [task for task in list_tasks() if task.actor == name]
     if unfinished:
-        found = [task for task in found if state(task) not in FINISHED]
+        found = [task for task in found if not task.finished]
         if len(found) > 1:
-            ids = "\n".join(f"  {task['id']}  {state(task)}" for task in found)
+            ids = "\n".join(f"  {task.id}  {task.state}" for task in found)
             raise DispatcherError(f"{name} has more than one unfinished task, give an id:\n{ids}")
     if not found:
         raise DispatcherError(f"no {'unfinished ' if unfinished else ''}task of actor {name}; "
                               "the dispatcher forgets its tasks when it restarts")
-    return found[0]["id"]
-
-
-def actor(task: dict) -> str | None:
-    return (task.get("metadata") or {}).get("actor")
-
-
-def state(task: dict) -> str:
-    return task["status"]["state"].removeprefix("TASK_STATE_").lower()
-
-
-def text(message: dict) -> str:
-    """The text of a message or an artifact."""
-    return "\n".join(part.get("text", "") for part in message.get("parts") or [])
-
-
-def summary(task: dict) -> str:
-    """One line for a list of tasks."""
-    return f"{task['id']}  {state(task):<10} {actor(task)}  {task['status'].get('timestamp')}"
-
-
-def describe(task: dict) -> str:
-    lines = [f"task    {task['id']}",
-             f"agent   {(task.get('metadata') or {}).get('agent')}",
-             f"actor   {actor(task)}",
-             f"state   {state(task)}  (since {task['status'].get('timestamp')})"]
-    steps = [text(message) for message in task.get("history") or [] if message.get("role") == "ROLE_AGENT"]
-    if steps:
-        lines.append(f"steps   {len(steps)}, the last ones:")
-        lines += ["  - " + " ".join(step.split())[:200] for step in steps[-8:]]
-    if task["status"].get("message"):
-        lines += ["message", text(task["status"]["message"])]
-    for artifact in task.get("artifacts") or []:
-        lines += ["result", text(artifact)]
-    return "\n".join(lines)
+    return found[0].id
